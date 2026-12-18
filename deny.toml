@@ -6,3 +6,6 @@
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Upstream s3s until the first release containing Nugine/s3s#867.
+allow-git = ["https://github.com/Nugine/s3s"]
+required-git-spec = "rev"
