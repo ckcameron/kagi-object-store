@@ -7,8 +7,7 @@
 //! here defines the resource budgets and maintenance windows consumed by the node daemon.
 
 use anyhow::{bail, Result};
-use chrono::{Datelike, Timelike, Utc};
-use chrono_tz::Tz;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -27,7 +26,7 @@ pub struct MaintenanceWindow {
     pub days: Vec<String>,
     /// Inclusive local start time in HH:MM form.
     pub start: String,
-    /// Local end time in HH:MM form.
+    /// Exclusive local end time in HH:MM form.
     pub end: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -230,9 +229,10 @@ impl MaintenanceManager {
         }
     }
     pub fn allowed_now(&self, name: &str) -> bool {
+        let policy = self.policy(name);
         self.cfg.enabled
-            && self.policy(name).enabled
-            && window_open(&self.cfg.timezone, &self.policy(name).windows)
+            && policy.enabled
+            && window_open(&self.cfg.timezone, &policy.windows, Timestamp::now())
     }
 
     /// Admit one unit under the operation's schedule and resource budgets. Recheck
@@ -339,23 +339,25 @@ fn hm(s: &str) -> Option<u32> {
     Some(i)
 }
 
-fn window_open(tz: &str, ws: &[MaintenanceWindow]) -> bool {
+fn window_open(tz: &str, ws: &[MaintenanceWindow], now: Timestamp) -> bool {
     if ws.is_empty() {
         return true;
     }
-    let tz: Tz = match tz.parse() {
-        Ok(x) => x,
-        Err(_) => return false,
+    let Ok(local) = now.in_tz(tz) else {
+        return false;
     };
-    let n = Utc::now().with_timezone(&tz);
-    let minute = n.hour() * 60 + n.minute();
-    let day = format!("{:?}", n.weekday()).to_lowercase();
+    // Keep zone names case-sensitive and reject Jiff's Etc/Unknown sentinel.
+    if local.time_zone().iana_name() != Some(tz) {
+        return false;
+    }
+    let minute = local.hour() as u32 * 60 + local.minute() as u32;
+    let day = local.strftime("%a").to_string().to_ascii_lowercase();
     ws.iter().any(|w| {
         if !w.days.is_empty()
             && !w
                 .days
                 .iter()
-                .any(|d| day.starts_with(&d.to_lowercase()[..d.len().min(3)]))
+                .any(|d| day.starts_with(&d.get(..3).unwrap_or(d).to_ascii_lowercase()))
         {
             return false;
         }
@@ -368,4 +370,54 @@ fn window_open(tz: &str, ws: &[MaintenanceWindow]) -> bool {
             minute >= a || minute < z
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_zones_fail_closed_only_when_restricted() {
+        let windows = [MaintenanceWindow {
+            days: vec![],
+            start: "00:00".into(),
+            end: "01:00".into(),
+        }];
+        let now = Timestamp::UNIX_EPOCH;
+        assert!(window_open("UTC", &windows, now));
+        for zone in ["No/Such_Zone", "Etc/Unknown", "utc"] {
+            assert!(!window_open(zone, &windows, now));
+            assert!(window_open(zone, &[], now));
+        }
+    }
+
+    #[test]
+    fn repeated_dst_hour_obeys_local_window_boundaries() {
+        let windows = [MaintenanceWindow {
+            days: vec!["Sunday".into()],
+            start: "01:00".into(),
+            end: "01:30".into(),
+        }];
+        let open = |time: &str| window_open("America/New_York", &windows, time.parse().unwrap());
+        // New York observes 01:00 twice as daylight saving time ends.
+        assert!(!open("2024-11-03T04:59:59Z"));
+        assert!(open("2024-11-03T05:00:00Z"));
+        assert!(!open("2024-11-03T05:30:00Z"));
+        assert!(open("2024-11-03T06:00:00Z"));
+        assert!(!open("2024-11-03T06:30:00Z"));
+    }
+
+    #[test]
+    fn overnight_window_uses_the_local_weekday() {
+        let windows = [MaintenanceWindow {
+            days: vec!["Mon".into(), "Tue".into()],
+            start: "23:00".into(),
+            end: "01:00".into(),
+        }];
+        let open = |time: &str| window_open("America/Los_Angeles", &windows, time.parse().unwrap());
+        assert!(!open("2024-01-01T07:30:00Z")); // Sunday 23:30
+        assert!(open("2024-01-02T07:30:00Z")); // Monday 23:30
+        assert!(open("2024-01-02T08:30:00Z")); // Tuesday 00:30
+        assert!(!open("2024-01-02T09:00:00Z")); // Tuesday 01:00
+    }
 }

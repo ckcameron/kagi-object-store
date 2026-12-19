@@ -1827,8 +1827,6 @@ pub struct ErasureMetrics {
         not(any(feature = "cuda", feature = "hip", feature = "opencl")),
         allow(dead_code)
     )]
-    // The exact-repair trait entry point is not used by every daemon build.
-    #[allow(dead_code)]
     pub gpu_repairs: AtomicU64,
 }
 
