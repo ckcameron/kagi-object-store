@@ -9,6 +9,10 @@
 !src/**
 !vendor/
 !vendor/**
+!security/
+!security/kagi-guard-common/
+!security/kagi-guard-common/src/
+!security/kagi-guard-common/src/types.rs
 !deploy/
 !deploy/demo/
 !deploy/demo/bootstrap.sh

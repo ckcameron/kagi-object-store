@@ -8,6 +8,8 @@ COPY Cargo.toml Cargo.lock build.rs ./
 COPY benches ./benches
 COPY src ./src
 COPY vendor ./vendor
+# The native security module imports shared ABI types from outside src/.
+COPY security/kagi-guard-common/src/types.rs ./security/kagi-guard-common/src/types.rs
 RUN cargo build --release --locked --bin kagi-cluster-host --bin kagi-config
 
 FROM debian:bookworm-slim
