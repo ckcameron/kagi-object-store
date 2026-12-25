@@ -76,6 +76,8 @@ pub(crate) async fn fixture() -> (V6State, PathBuf) {
         namespace_lock: Arc::new(tokio::sync::Mutex::new(())),
         web_console: cfg.web_console.clone(),
         telemetry: telemetry::TelemetryStore::new(cfg.telemetry.clone()),
+        tasks: console_ops::TaskTracker::default(),
+        management_lock: Arc::new(tokio::sync::Mutex::new(())),
         node_config: Arc::new(cfg),
     };
     (st, root)

@@ -35,6 +35,8 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(len(c["metadata"]["peers"]), 5)
         self.assertEqual(len(c["post_quantum"]["peer_public_keys"]), 5)
         self.assertTrue(c["post_quantum"]["required"])
+        self.assertEqual(c["web_console"]["object_unix_identities"],
+                         {"admin": {"uid": 1000, "gids": [1000]}})
 
     def test_full_default_and_portable_opt_out(self):
         for profile in ("full", "portable"):

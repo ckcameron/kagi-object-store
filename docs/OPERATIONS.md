@@ -76,3 +76,40 @@ Single-chunk CLAY/MSR failures use exact repair. CLAY reads only required subchu
 See [security policy and monitoring](SECURITY-POLICY.md) for node YAML rules, the
 optional BPF build, privileged metadata, authenticated REST/SSE endpoints, the
 audit CLI and deployment boundaries.
+
+## Web console: cluster membership and node tasks
+
+Open the TLS web console at `/ui` on the metadata leader to perform changes.
+The **Cluster management** page separates the Raft voting roster and live
+commit index from the planner's modeled metadata-quorum failure budget.
+A responsive HTTP summary is evidence of reachability, not necessarily
+of a live consensus vote. The console never treats fragment recovery as
+proof of metadata quorum.
+
+- **Metadata membership:** promote an already provisioned, configured and
+  trusted node or remove a metadata voter through the real Raft membership
+  transition. This does not create a server, add a physical storage host,
+  format disks, or drain/decommission data. The leader validates membership
+  and the failure budget and refuses unsafe changes. Use the leader's own
+  console for operations; peer credentials are not forwarded by the browser.
+- **Storage layout:** add a directory-backed disk with an explicit positive
+  capacity and placement weight for the legacy placement method. The leader
+  commits capacity/placement updates and schedules a background rebalance.
+  A planner-managed deployment cannot be edited piecemeal in the console:
+  generate and validate a replacement placement plan, and coordinate node
+  configurations before applying anything. Physical media admission remains
+  an operator-controlled action.
+- **Maintenance:** request repair or integrity scrub for an object key. A repair
+  reconstructs missing or corrupt fragments; a scrub verifies integrity.
+  The legacy layout also offers an explicit rebalance request. Requests enter
+  the runtime's existing maintenance machinery, not a simulated frontend queue.
+- **Node tasks:** select any configured node to see its tracked queued/running
+  tasks, observed units completed, and recent terminal results. Unknown totals
+  are displayed as unknown, and unreachable nodes are distinguished from idle
+  nodes. Rebuild work is represented by the runtime's repair operation.
+
+All changes require the console's administrator role. Viewing summaries does
+not automatically confer write authorization. Work must still pass runtime
+validation, and leader elections or joint membership transitions may require
+retrying from the current leader. Do not expose a demo's loopback listeners or
+generated credentials to an untrusted network.

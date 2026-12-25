@@ -1,0 +1,79 @@
+<!-- SPDX-License-Identifier: CC-BY-NC-SA-4.0 -->
+<section data-page="cluster">
+  <div class="card">
+    <div class="row"><h2>Metadata quorum &amp; cluster layout</h2><button type="button" id="clusterRefresh" style="margin-left:auto">Refresh</button></div>
+    <p id="clusterLiveStatus" class="muted" role="status" aria-live="polite">Loading cluster status…</p>
+    <div id="clusterQuorum" class="grid"></div>
+    <div id="clusterProtection" role="status" class="muted"></div>
+    <h3>Metadata voters and configured storage hosts</h3>
+    <div id="clusterRoster" class="ops-scroll"></div>
+    <h3>Effective disk inventory</h3>
+    <label>Storage host<select id="layoutInspectHost"></select></label>
+    <div id="clusterDisks" class="ops-scroll"></div>
+    <p class="muted">Reachable summaries are not a consensus proof. The Raft leader must commit changes with its voting quorum; the modeled failure budget is a separate durability/availability check.</p>
+  </div>
+  <div class="grid">
+    <form id="membershipForm" class="card ops-form">
+      <h2>Metadata membership</h2>
+      <p>Promote an already configured, reachable and trusted storage node to a metadata voter, or remove a voter. This does not provision, join, drain or destroy a physical storage server.</p>
+      <label>Operation<select id="membershipAction"><option value="add">Add metadata voter</option><option value="remove">Remove metadata voter</option></select></label>
+      <label>Node<select id="membershipNode" required></select></label>
+      <button id="membershipSubmit" type="submit" disabled>Apply membership change</button>
+      <p id="membershipHint" class="muted">Checking authorization…</p>
+    </form>
+    <form id="capacityForm" class="card ops-form">
+      <h2>Storage layout &amp; capacity</h2>
+      <p id="layoutConstraint" class="muted">Checking placement plan…</p>
+      <label>Storage host<select id="capacityHost" required></select></label>
+      <label>Directory disk ID<input id="capacityDisk" placeholder="disk-07" maxlength="128" pattern="[A-Za-z0-9._-]+" required></label>
+      <div class="row">
+        <label>Capacity<input id="capacityValue" type="number" min="1" max="9007199254740991" step="1" required></label>
+        <label>Unit<select id="capacityUnit"><option value="MiB">MiB</option><option value="GiB" selected>GiB</option><option value="TiB">TiB</option><option value="B">bytes</option></select></label>
+      </div>
+      <label>Placement weight<input id="capacityWeight" type="number" min="0.000001" step="any" value="1" required></label>
+      <button id="capacitySubmit" type="submit" disabled>Add directory-backed storage</button>
+      <p class="muted">A committed legacy capacity change schedules a rebalance. A planner-managed layout requires a new validated plan and matching node configurations; it cannot be edited piecemeal here.</p>
+    </form>
+    <form id="maintenanceForm" class="card ops-form">
+      <h2>Maintenance operations</h2>
+      <label>Object key<input id="maintenanceKey" placeholder="bucket/object" maxlength="4096" required></label>
+      <div class="row">
+        <button id="repairSubmit" type="submit" value="repair" disabled>Repair object</button>
+        <button id="scrubSubmit" type="submit" value="scrub" disabled>Scrub / verify object</button>
+      </div>
+      <p class="muted">Repair reconstructs damaged or missing fragments. A scrub checks the object's fragments without rewriting healthy content.</p>
+      <button id="rebalanceSubmit" type="button" disabled>Schedule legacy rebalance</button>
+      <p id="maintenanceHint" class="muted">Checking cluster state…</p>
+    </form>
+  </div>
+  <div class="card">
+    <h2>Operation result</h2>
+    <pre id="clusterResult" role="status" aria-live="polite">No operation submitted.</pre>
+  </div>
+</section>
+
+<section data-page="tasks">
+  <div class="card">
+    <div class="row">
+      <h2>Node task queues &amp; progress</h2>
+      <label>Node<select id="tasksNode" required></select></label>
+      <button type="button" id="tasksRefresh">Refresh</button>
+    </div>
+    <p id="tasksConnection" class="muted" role="status" aria-live="polite">Loading node tasks…</p>
+    <div id="tasksSummary" class="grid"></div>
+    <div id="tasksPolicies" class="ops-scroll"></div>
+    <p class="muted">Only observed task state and completed units are shown. Unknown totals are not estimated. A missing node response is not an idle queue. Rebuilding missing fragments is reported under repair.</p>
+  </div>
+  <div class="card">
+    <h2>Running</h2>
+    <div id="tasksRunning" class="ops-scroll"></div>
+  </div>
+  <div class="card">
+    <h2>Queued</h2>
+    <div id="tasksQueued" class="ops-scroll"></div>
+  </div>
+  <div class="card">
+    <h2>Recent completions / failures</h2>
+    <div id="tasksRecent" class="ops-scroll"></div>
+  </div>
+</section>
