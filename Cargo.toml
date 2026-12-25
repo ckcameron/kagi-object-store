@@ -84,7 +84,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 async-trait = "0.1"
 reed-solomon-erasure = "6"
 chacha20poly1305 = "0.10"
-fips204 = "0.5.1"
+fips204 = "0.5.2"
 jiff = { version = "0.2.37", features = ["tzdb-bundle-always"] }
 clay-codes = "0.2.2"
 # Return to crates.io once a release includes Nugine/s3s#867 (removes unused chrono).
