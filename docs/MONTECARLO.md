@@ -39,6 +39,20 @@ First choose the simulation workload (`full`, `quick30`, or `quick60`). At the
 `Use quick topology defaults (sites/racks/hosts/disks only)` prompt, choose the
 short topology questionnaire or decline it to enter the full configuration.
 
+## From plan to running demo
+
+```sh
+python3 scripts/kagi-demo --plan kagi.generated.yaml --policy default up
+python3 scripts/kagi-demo down
+```
+
+This deploys the selected plan directly to a disposable local container
+cluster using tiny directory-backed disks. To run the CPU planner and
+instantiate its output in one command, use
+`python3 scripts/kagi-demo --topology deploy/demo/topology.json run`.
+See the [demo guide](../deploy/demo/README.md) for supported topology bounds,
+test-only credentials and physical-vs-modeled failure domains.
+
 ## Hard topology minimums
 
 The planner rejects configurations with fewer than **6 servers total** or fewer than **6 disks on any server**. These limits are validated for wizard-generated and YAML-provided configurations.

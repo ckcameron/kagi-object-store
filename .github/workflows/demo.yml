@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+name: disposable-demo
+on:
+  pull_request:
+    paths:
+      - 'deploy/demo/**'
+      - 'scripts/kagi-demo'
+      - 'src/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'vendor/**'
+      - '.github/workflows/demo.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configuration and ownership tests
+        run: |
+          python3 deploy/demo/test_demo.py
+          bash -n deploy/demo/bootstrap.sh
+      - name: Default one-command lifecycle
+        run: |
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-default" --unplanned run
+          test ! -e "$RUNNER_TEMP/kagi-demo-default"
+      - name: Planner-to-cluster lifecycle
+        run: |
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" --topology deploy/demo/topology.json up
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" status
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" smoke
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" down
+          test ! -e "$RUNNER_TEMP/kagi-demo-planned"
+      - name: Always clean up this job's demos
+        if: always()
+        run: |
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-default" down
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" down

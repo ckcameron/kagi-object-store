@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# Disposable local cluster; never operates on physical disks or an existing cluster.
+import argparse
+import concurrent.futures
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import shlex
+import signal
+import ssl
+import subprocess
+import sys
+import time
+import tempfile
+import urllib.error
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+NODES = tuple(f"node{i}" for i in range(1, 7))
+DISKS = tuple(f"disk{i}" for i in range(1, 7))
+DEMO_DISK_BYTES = 4 * 1024**2
+MARKER = ".kagi-demo.json"
+PREFIX = "kagi-demo-"
+LABEL = "io.kagi.demo.project"
+
+
+def command(*args, capture=False, check=True, timeout=None):
+    return subprocess.run(
+        args, check=check, timeout=timeout,
+        stdout=subprocess.PIPE if capture else None,
+        text=capture,
+    )
+
+
+def output(*args):
+    return command(*args, capture=True).stdout.strip()
+
+
+def write_json(path, value):
+    # Atomic replacement keeps the ownership marker recoverable after interruption.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=f".{path.name}.", delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            json.dump(value, out, indent=2)
+            out.write("\n")
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def read_text(path):
+    return path.read_text(encoding="utf-8").strip()
+
+
+def default_hosts():
+    return {
+        n: {"id": n, "endpoint": f"https://{n}:7400",
+            "site": f"site-{(i // 2) + 1}", "rack": f"rack-{i + 1}",
+            "disks": [{"id": disk, "capacity_bytes": DEMO_DISK_BYTES,
+                       "storage_kind": "directory"} for disk in DISKS]}
+        for i, n in enumerate(NODES)
+    }
+
+
+def planned_hosts(plan):
+    """Keep logical host/disk IDs and failure domains, not production IPs/devices."""
+    grouped = {}
+    for disk in plan["disks"]:
+        host = disk["host"]
+        name = disk["id"]
+        if not isinstance(name, str) or not name or name in (".", "..") or any(c in name for c in ("/", "\\", "\0")):
+            raise RuntimeError(f"Unsafe disk ID: {name!r}")
+        entry = grouped.setdefault(host, {"id": host, "site": disk["site"], "rack": disk["rack"], "disks": []})
+        if (entry["site"], entry["rack"]) != (disk["site"], disk["rack"]):
+            raise RuntimeError(f"Conflicting site/rack labels for {host}")
+        entry["disks"].append({"id": name, "capacity_bytes": DEMO_DISK_BYTES,
+                               "storage_kind": "directory"})
+    if not 6 <= len(grouped) <= 12 or any(not 6 <= len(h["disks"]) <= 24 for h in grouped.values()):
+        raise RuntimeError("Demo guard: use 6–12 planned hosts and 6–24 disks per host; no physical disks are provisioned.")
+    result = {}
+    for i, host in enumerate(sorted(grouped), 1):
+        service = f"node{i}"
+        entry = grouped[host]
+        entry["endpoint"] = f"https://{service}:7400"
+        result[service] = entry
+    return result
+
+
+def make_config(node, project, join, join_hash, metadata, hosts=None, plan=None):
+    hosts = hosts or default_hosts()
+    local = hosts[node]["id"]
+    cluster = {
+        "id": project, "placement_salt": 1161981756646125696,
+        "join_key_hash_hex": join_hash, "metadata_key_b64": metadata,
+        "replication": 3, "write_quorum": 2, "chunk_replicas": 1,
+        "erasure": {"backend": "cpu", "scheme": "reed_solomon",
+                    "data_shards": 4, "parity_shards": 2},
+        "transport": {"prefer_quic": False, "prefer_rdma": False},
+        "hosts": list(hosts.values()),
+    }
+    if plan is not None:
+        # The shared runtime applies the original validated plan. Fresh demo keys
+        # avoid copying or requiring the production planner's admission secret.
+        cluster.update(placement_plan=plan, placement_salt=plan["salt"])
+        for field in ("replication", "chunk_replicas", "erasure"):
+            cluster.pop(field)
+        if plan["protection"]["type"] != "replication":
+            cluster["erasure"] = {"backend": "cpu"}
+    return {
+        "join_key_b64": join,
+        "cluster": cluster,
+        "local_host": local, "data_root": "/demo/data", "listen": "0.0.0.0:7400",
+        "metadata": {
+            "node_id": local,
+            "peers": [{k: h[k] for k in ("id", "endpoint", "site", "rack")}
+                      for n, h in hosts.items() if n != node],
+            "election_min_ms": 1500, "election_max_ms": 3000, "heartbeat_ms": 400,
+        },
+        "tls": {"ca": "/demo/pki/ca.pem", "cert": "/demo/pki/tls.pem",
+                "key": "/demo/pki/tls.key", "allow_tls12": False},
+        "post_quantum": {
+            "required": True, "identity_public": "/demo/pki/identity.pub",
+            "identity_secret": "/demo/pki/identity.key",
+            "peer_public_keys": {h["id"]: f"/demo/pki/{n}.pub" for n, h in hosts.items() if n != node},
+        },
+        "web_console": {"enabled": True, "userdb": "/demo/users.yaml",
+                        "log_path": "/demo/data/kagi.log"},
+    }
+
+
+def compose_config(state, project, nodes=NODES):
+    return {
+        "services": {
+            n: {
+                "image": project, "pull_policy": "never", "user": f"{os.getuid()}:{os.getgid()}",
+                "command": ["--config", "/demo/node.yaml", "serve"],
+                "volumes": [{"type": "bind", "source": str(state / n), "target": "/demo"}],
+                "ports": [{"target": 7400, "host_ip": "127.0.0.1", "protocol": "tcp"}],
+                "networks": ["demo"], "init": True,
+                "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
+                "mem_limit": "512m", "cpus": 1.0, "pids_limit": 128,
+                "environment": {"TOKIO_WORKER_THREADS": "2", "RAYON_NUM_THREADS": "2"},
+            }
+            for n in nodes
+        },
+        "networks": {"demo": {"driver": "bridge"}},
+    }
+
+
+class Demo:
+    def __init__(self, state, timeout, plan_path=None, policy="default", topology=None):
+        self.state = state
+        self.timeout = timeout
+        self.project = None
+        self.plan_path = plan_path
+        self.policy = policy
+        self.topology = topology
+        self.plan = None
+        self.hosts = default_hosts()
+
+    def load(self):
+        if self.state.is_symlink() or not self.state.is_dir():
+            raise RuntimeError(f"Not a Kagi demo directory: {self.state}")
+        marker = self.state / MARKER
+        if not marker.is_file() or marker.is_symlink():
+            raise RuntimeError(f"Refusing unmarked directory: {self.state}")
+        info = json.loads(read_text(marker))
+        project = info.get("project", "")
+        if info.get("version") != 1 or not re.fullmatch(PREFIX + r"[0-9a-f]{16}", project):
+            raise RuntimeError("Invalid demo ownership marker")
+        if self.state.stat().st_uid != os.getuid():
+            raise RuntimeError("Demo directory belongs to a different user")
+        self.project = project
+        layout = self.state / "layout.json"
+        if layout.is_symlink():
+            raise RuntimeError("Refusing a symlinked demo layout")
+        if layout.is_file():
+            self.plan = json.loads(read_text(layout))
+            self.hosts = planned_hosts(self.plan)
+        return self
+
+    def compose(self, *args, capture=False, check=True):
+        return command("docker", "compose", "--project-name", self.project,
+                       "--file", str(self.state / "compose.json"), *args,
+                       capture=capture, check=check)
+
+    def init_container(self, entrypoint, *args, mount=None, capture=False):
+        return command(
+            "docker", "run", "--rm", "--pull", "never", "--name", f"{self.project}-init",
+            "--label", f"{LABEL}={self.project}", "--network", "none",
+            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges:true",
+            "--mount", f"type=bind,source={mount or self.state},target=/demo",
+            "--entrypoint", entrypoint, self.project, *args, capture=capture,
+        )
+
+    def up(self):
+        # Exclusive creation is essential: never adopt or erase an existing directory.
+        self.state.mkdir(mode=0o700, parents=False, exist_ok=False)
+        self.project = PREFIX + uuid.uuid4().hex[:16]
+        write_json(self.state / MARKER, {"version": 1, "project": self.project})
+        print("Building Kagi from the current checkout (first build may take several minutes).", flush=True)
+        command("docker", "build", "-f", str(ROOT / "deploy/demo/Dockerfile"),
+                "--tag", self.project, str(ROOT))
+        if self.topology is not None:
+            print("Running the Kagi planner (quick30 confidence preset)...", flush=True)
+            shutil.copyfile(self.topology, self.state / "topology.yaml")
+            self.init_container("/usr/local/bin/kagi-config", "--config", "/demo/topology.yaml",
+                                "--output", "/demo/planner.yaml", "--join-key-output",
+                                "/demo/planner.join.key", "--run-mode", "quick30",
+                                "--mc-backend", "cpu", "--no-progress", capture=True)
+            (self.state / "planner.join.key").unlink()
+            (self.state / "topology.yaml").unlink()
+        if self.plan_path is not None or self.topology is not None:
+            # Keep the original file unchanged. Extract only the chosen deployment.
+            if self.plan_path is not None:
+                shutil.copyfile(self.plan_path, self.state / "planner.yaml")
+            extracted = self.init_container(
+                "/usr/local/bin/kagi-cluster-host", "inspect-plan", "--plan", "/demo/planner.yaml",
+                "--policy", self.policy, capture=True)
+            self.plan = json.loads(extracted.stdout)
+            self.hosts = planned_hosts(self.plan)
+            write_json(self.state / "layout.json", self.plan)
+            print(f"Validated planner policy {self.policy!r}; {len(self.hosts)} hosts.", flush=True)
+        write_json(self.state / "compose.json", compose_config(self.state, self.project, self.hosts))
+        self.init_container("/bin/sh", "/usr/local/bin/kagi-demo-bootstrap", *self.hosts)
+        join = read_text(self.state / "join.b64")
+        join_hash = read_text(self.state / "join.hash")
+        metadata = read_text(self.state / "metadata.b64")
+        for node, host in self.hosts.items():
+            directory = self.state / node
+            for disk in host["disks"]:
+                (directory / "data" / "disks" / disk["id"]).mkdir(parents=True, mode=0o700)
+            write_json(directory / "node.yaml", make_config(node, self.project, join, join_hash, metadata,
+                                                           self.hosts, self.plan))
+            self.init_container("/usr/local/bin/kagi-cluster-host", "--config",
+                                "/demo/node.yaml", "web-user-add", "demo", "--role",
+                                "viewer", "--password-file", "/demo/password", mount=directory)
+            (directory / "password").unlink()
+        for file in ("join.b64", "join.hash", "metadata.b64"):
+            (self.state / file).unlink()
+        print(f"Starting {len(self.hosts)} Kagi nodes on a dedicated bridge...", flush=True)
+        self.compose("up", "--detach", "--no-build")
+        leader, endpoints = self.ready()
+        print(f"Raft ready: {len(self.hosts)} voters, leader {leader}.", flush=True)
+        return leader, endpoints
+
+    def endpoints(self):
+        result = {}
+        for node, host in self.hosts.items():
+            address = self.compose("port", node, "7400", capture=True).stdout.strip()
+            if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
+                raise RuntimeError(f"Unexpected published address for {node}: {address!r}")
+            result[host["id"]] = "https://" + address
+        return result
+
+    def request(self, endpoint, path, method="GET", data=None):
+        # This is a private, disposable cluster. Verify its CA; never use curl -k.
+        context = ssl.create_default_context(cafile=str(self.state / "ca.pem"))
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect())
+        req = urllib.request.Request(endpoint + path, method=method, data=data,
+                                     headers={"x-kagi-unix-uid": "1000", "x-kagi-unix-gids": "1000",
+                                              "Content-Type": "application/octet-stream"})
+        with opener.open(req, timeout=8) as response:
+            return response.read()
+
+    def ready(self):
+        endpoints = self.endpoints()
+        deadline = time.monotonic() + self.timeout
+        last = None
+        while time.monotonic() < deadline:
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
+                    statuses = list(pool.map(
+                        lambda url: json.loads(self.request(url, "/v1/raft/status")), endpoints.values()))
+                leaders = [s["node_id"] for s in statuses if s["role"] == "leader"]
+                if (len(leaders) == 1
+                        and {s["node_id"] for s in statuses} == set(endpoints)
+                        and all(s["leader"] == leaders[0] and s["quorum"] == len(endpoints) // 2 + 1
+                                and set(s["voters"]) == set(endpoints) for s in statuses)):
+                    return leaders[0], endpoints
+                last = [(s.get("node_id"), s.get("role"), s.get("leader")) for s in statuses]
+            except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
+                last = str(error)
+            time.sleep(1)
+        raise RuntimeError(f"Timed out waiting for Raft convergence: {last}")
+
+    def smoke(self, retain=False):
+        leader, endpoints = self.ready()
+        key = ("welcome-demo-" if retain else "demo-") + uuid.uuid4().hex
+        payload = b"Kagi disposable demonstration\n" * 256
+        path = "/v1/object/" + key
+        manifest = json.loads(self.request(endpoints[leader], path, "PUT", payload))
+        protection = self.plan["protection"] if self.plan else {"type": "reed_solomon", "k": 4, "m": 2}
+        expected = (1, 0) if protection["type"] == "replication" else (protection["k"], protection["m"])
+        if (manifest.get("data_shards"), manifest.get("parity_shards")) != expected:
+            raise RuntimeError("Unexpected object protection geometry")
+        chunks = manifest["chunks"]
+        chunk_count = protection["copies"] if protection["type"] == "replication" else sum(expected)
+        copies = self.plan["chunk_replicas"] if self.plan else 1
+        if len(chunks) != chunk_count or any(len(c.get("replicas", [])) != copies for c in chunks):
+            raise RuntimeError("Not all expected fragments were stored")
+        if self.plan is not None:
+            placement = manifest.get("planned_placement")
+            if not placement or len(placement["locations"]) != chunk_count:
+                raise RuntimeError("Object manifest did not use the validated placement plan")
+            for chunk, locations in zip(chunks, placement["locations"]):
+                stored = {(r["host"], r["disk"]) for r in chunk["replicas"]}
+                intended = {(r["host"], r["disk"]) for r in locations}
+                if stored != intended:
+                    raise RuntimeError("Stored fragments differ from their planned destinations")
+        if self.request(endpoints[leader], path) != payload:
+            raise RuntimeError("Retrieved object differs from the original bytes")
+        if not retain:
+            self.request(endpoints[leader], path, "DELETE")
+            try:
+                self.request(endpoints[leader], path)
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+            else:
+                raise RuntimeError("Deleted object is still readable")
+        print(f"PASS: {len(endpoints)}-node Raft; {protection['type']} {expected}, "
+              f"{chunk_count} fragments; PUT/GET byte comparison and "
+              f"{'retained example object' if retain else 'DELETE/404'} ({len(payload)} bytes).",
+              flush=True)
+        return leader, endpoints
+
+    def details(self, leader, endpoints):
+        print(f"Leader: {leader}; console: {endpoints[leader]}/ui")
+        print(f"Console login: demo (viewer); password file: {self.state / 'password'}")
+        print(f"Trust only this demo CA: {self.state / 'ca.pem'}")
+        if self.plan is not None:
+            print(f"Planner report: {self.state / 'planner.yaml'}; selected plan: {self.state / 'layout.json'}")
+        for n, endpoint in endpoints.items():
+            print(f"  {n}: {endpoint}")
+        print(f"Teardown: python3 scripts/kagi-demo --state-dir {shlex.quote(str(self.state))} down")
+
+    def logs(self):
+        if (self.state / "compose.json").is_file():
+            self.compose("logs", "--no-color", "--tail", "30", check=False)
+
+    def down(self):
+        if not self.state.exists() and not self.state.is_symlink():
+            print("No demo exists; nothing to remove.")
+            return
+        self.load()
+        # Use the unique marker-derived project, never a global Docker prune.
+        owned = output("docker", "ps", "-aq", "--filter", f"label={LABEL}={self.project}")
+        if owned:
+            command("docker", "rm", "-f", *owned.splitlines())
+        # Reconstruct the known project specification for cleanup, even after a
+        # partial startup. Compose's unique project label scopes the removal.
+        compose_path = self.state / "compose.json"
+        if compose_path.is_symlink():
+            raise RuntimeError("Refusing a symlinked Compose configuration")
+        write_json(compose_path, compose_config(self.state, self.project, self.hosts))
+        self.compose("down", "--volumes", "--remove-orphans", "--timeout", "10")
+        # The image tag is unique to this demo; build cache is deliberately retained.
+        image = output("docker", "image", "ls", "--quiet", self.project)
+        if image:
+            command("docker", "image", "rm", self.project)
+        shutil.rmtree(self.state)
+        print("Demo containers, network, image, data and temporary keys removed.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run a disposable Kagi container cluster.")
+    default_state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "kagi-demo"
+    parser.add_argument("--state-dir", type=Path, default=default_state)
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--plan", type=Path, help="Instantiate one policy from a kagi-config output YAML")
+    source.add_argument("--topology", type=Path, help="Run kagi-config then instantiate its selected layout")
+    source.add_argument("--unplanned", action="store_true", help="Skip the planner for a fast legacy-placement smoke test")
+    parser.add_argument("--policy", default="default", help="Selected policy in --plan")
+    parser.add_argument("--timeout", type=int, default=180, help="Raft readiness timeout in seconds")
+    parser.add_argument("action", choices=("run", "up", "smoke", "status", "down"), nargs="?", default="run")
+    args = parser.parse_args()
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
+    if (args.plan or args.topology or args.unplanned) and args.action not in ("run", "up"):
+        parser.error("Placement selection is only used with run or up")
+    if (args.plan or args.topology) and not (args.plan or args.topology).is_file():
+        parser.error("Planner input must be a readable file")
+    if args.action in ("run", "up") and not (args.plan or args.topology or args.unplanned):
+        args.topology = ROOT / "deploy/demo/topology.json"
+    os.umask(0o077)
+    state = args.state_dir.expanduser().absolute()
+    if state.is_symlink() or state == state.parent or "," in str(state):
+        parser.error("state directory must not be a symlink, filesystem root or contain commas")
+    state.parent.mkdir(parents=True, exist_ok=True)
+    if args.action == "down" and not state.exists():
+        print("No demo exists; nothing to remove.")
+        return
+    # The sibling advisory lock prevents two invocations from changing the same project.
+    with (state.parent / f".{state.name}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        endpoint = (os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None)
+        endpoint = endpoint or output("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+        if not endpoint.startswith("unix://"):
+            raise RuntimeError("A local Docker daemon is required; refusing a remote Docker context.")
+        command("docker", "compose", "version", capture=True)
+        command("docker", "info", capture=True)
+        demo = Demo(state, args.timeout, args.plan, args.policy, args.topology)
+        if args.action == "down":
+            demo.down()
+        elif args.action in ("status", "smoke"):
+            demo.load()
+            result = demo.smoke() if args.action == "smoke" else demo.ready()
+            demo.details(*result)
+        else:
+            if state.exists():
+                raise RuntimeError(f"Demo state already exists: {state}. Use status or down first.")
+            try:
+                demo.up()
+                result = demo.smoke(retain=args.action == "up")
+                if args.action == "up":
+                    demo.details(*result)
+            except BaseException:
+                if demo.project:
+                    try:
+                        demo.logs()
+                    except Exception:
+                        pass
+                raise
+            finally:
+                # up retains a cluster only on full success. run always cleans up.
+                failed = sys.exc_info()[0] is not None
+                if demo.project and (args.action == "run" or failed):
+                    try:
+                        demo.down()
+                    except Exception as error:
+                        print(f"Cleanup incomplete: {error}. Retry down for {state}.", file=sys.stderr)
+                        if not failed:
+                            raise
+
+
+if __name__ == "__main__":
+    def terminate(_sig, _frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        print(f"Kagi demo: {error or 'interrupted'}", file=sys.stderr)
+        sys.exit(1)
