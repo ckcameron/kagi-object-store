@@ -138,7 +138,13 @@ Native API examples are also printed; its Unix identity headers are trusted
 local ACL input, **not** authentication, whereas the S3 requests are
 cryptographically signed. Neither the generated console password nor the
 cluster join keys are S3 credentials. Refresh the leader via `status` after
-an election. Old demos without an S3 listener keep their original configuration;
+an election. To test a running disposable cluster while some voters are
+stopped, use `python3 scripts/kagi-demo --allow-degraded smoke`. This checks
+a stable surviving majority, recovers the retained sample bytes from `up`,
+and commits a signed S3 delete marker (using a fresh probe key). It does
+not pretend ordinary object PUT can succeed when required placement
+destinations are unavailable, nor does it lower the failure budget. The
+ordinary smoke and startup checks still require every configured voter. Old demos without an S3 listener keep their original configuration;
 tear down and create fresh state to use this version.
 
 ## Deploy the planner's actual layout

@@ -262,6 +262,27 @@ class DemoTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "modeled metadata failure budget"):
                 example.ready()
 
+
+    def test_degraded_smoke_commits_without_full_placement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            example = demo.Demo(state, 10)
+            native = "https://127.0.0.1:12345"
+            s3 = "https://127.0.0.1:12346"
+            demo.write_json(state / "welcome-object.json", {"key": "welcome-demo-" + "a" * 32})
+            with patch.object(example, "ready", return_value=("node1", {"node1": native})) as ready, \
+                 patch.object(example, "check_console_admin") as admin, \
+                 patch.object(example, "request", side_effect=[
+                     b"Kagi disposable demonstration\n" * 256, b'{"commit_index": 4}', b'{"commit_index": 5, "last_applied": 5}'
+                 ]) as request, patch.object(example, "endpoints", return_value={"node1": s3}), \
+                 patch.object(example, "s3_request", side_effect=[(204, b""), (404, b"")]) as signed:
+                example.degraded_smoke()
+                ready.assert_called_once_with(require_all=False)
+                admin.assert_called_once_with({"node1": native})
+                self.assertEqual(request.call_args_list[0].args[1], "/v1/object/welcome-demo-" + "a" * 32)
+                self.assertEqual(signed.call_args_list[0].args[2], "DELETE")
+                self.assertTrue(signed.call_args_list[0].args[1].startswith("/kagi-demo/degraded-probe-"))
+
     def test_cleanup_only_unique_project(self):
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary) / "demo"

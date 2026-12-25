@@ -537,7 +537,7 @@ class Demo:
                     if stable == snapshot:
                         protection = status.get("protection", {})
                         valid = protection.get("metadata_budget_validated")
-                        if self.require_metadata_budget and valid is not True:
+                        if require_all and self.require_metadata_budget and valid is not True:
                             raise RuntimeError("Bundled plan has live Raft agreement but its modeled metadata failure budget is not satisfied")
                         if valid is False:
                             print("WARNING: live voters agree, but the supplied plan's modeled metadata failure budget is not satisfied.", file=sys.stderr)
@@ -635,10 +635,56 @@ class Demo:
                     raise
             else:
                 raise RuntimeError("Deleted object is still readable")
+        if retain:
+            write_json(self.state / "welcome-object.json", {"key": key})
         print(f"PASS: {len(endpoints)}-node Raft; {protection['type']} {expected}, "
               f"{chunk_count} fragments; PUT/GET byte comparison and "
               f"{'retained example object' if retain else 'DELETE/404'} ({len(payload)} bytes).",
               flush=True)
+        return leader, endpoints
+
+    def degraded_smoke(self):
+        """Prove live quorum without requiring unavailable fragment destinations."""
+        leader, endpoints = self.ready(require_all=False)
+        native = endpoints[leader]
+        self.check_console_admin({leader: native})
+        welcome = self.state / "welcome-object.json"
+        if welcome.is_file():
+            key = json.loads(read_text(welcome))["key"]
+            if not isinstance(key, str) or not re.fullmatch(r"welcome-demo-[0-9a-f]{32}", key):
+                raise RuntimeError("Invalid retained demo object key")
+            if self.request(native, "/v1/object/" + key) != b"Kagi disposable demonstration\n" * 256:
+                raise RuntimeError("Degraded read did not recover the retained example object")
+            print("PASS: retained object bytes recovered with the available voters/fragments.", flush=True)
+        else:
+            print("No retained sample object from up; checking metadata commit and read instead.", flush=True)
+        before = json.loads(self.request(native, "/v1/raft/status"))["commit_index"]
+        # A delete marker for a fresh, never-written key is a genuine committed
+        # namespace mutation. Unlike PUT, it does not require every planned
+        # storage destination to be online. Do not weaken the placement policy.
+        key = "degraded-probe-" + uuid.uuid4().hex
+        if self.s3_enabled:
+            endpoint = self.endpoints(S3_PORT, allow_missing=True).get(leader)
+            if endpoint is None:
+                raise RuntimeError("The Raft leader has no published S3 port")
+            path = "/" + S3_BUCKET + "/" + key
+            code, _ = self.s3_request(endpoint, path, "DELETE")
+            if code != 204 or self.s3_request(endpoint, path)[0] != 404:
+                raise RuntimeError(f"Degraded signed S3 metadata DELETE/404 failed: HTTP {code}")
+        else:
+            path = "/v1/object/" + key
+            self.request(native, path, "DELETE")
+            try:
+                self.request(native, path)
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+            else:
+                raise RuntimeError("Deleted probe was unexpectedly readable")
+        after = json.loads(self.request(native, "/v1/raft/status"))
+        if after["commit_index"] <= before or after["last_applied"] <= before:
+            raise RuntimeError("Degraded metadata DELETE did not advance committed and applied indices")
+        print(f"PASS: degraded metadata quorum commit advanced from {before} to {after['commit_index']}.", flush=True)
         return leader, endpoints
 
     def details(self, leader, endpoints):
@@ -722,10 +768,14 @@ def main():
                         help="Select a local engine; auto detects Docker or native Podman")
     parser.add_argument("--build-profile", choices=("full", "portable"), default="full",
                         help="Full optimized release (default), or small CPU-only demo")
+    parser.add_argument("--allow-degraded", action="store_true",
+                        help="For smoke only: verify committed metadata and recover retained bytes with a surviving Raft quorum")
     parser.add_argument("--policy", default="default", help="Selected policy in --plan")
     parser.add_argument("--timeout", type=int, default=240, help="Raft readiness timeout in seconds")
     parser.add_argument("action", choices=("run", "up", "smoke", "status", "down"), nargs="?", default="run")
     args = parser.parse_args()
+    if args.allow_degraded and args.action != "smoke":
+        parser.error("--allow-degraded is only valid for smoke")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     if (args.plan or args.topology or args.unplanned) and args.action not in ("run", "up"):
@@ -761,7 +811,10 @@ def main():
             demo.down()
         elif args.action in ("status", "smoke"):
             demo.load()
-            result = demo.smoke() if args.action == "smoke" else demo.ready(require_all=False)
+            if args.action == "smoke":
+                result = demo.degraded_smoke() if args.allow_degraded else demo.smoke()
+            else:
+                result = demo.ready(require_all=False)
             demo.details(*result)
         else:
             if state.exists():

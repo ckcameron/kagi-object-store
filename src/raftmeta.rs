@@ -1461,7 +1461,7 @@ impl RaftNode {
                 response.json::<VoteResponse>().await.ok()
             }))
             .await;
-            for (peer, vote) in peers.iter().zip(responses.into_iter()) {
+            for (peer, vote) in peers.iter().zip(responses) {
                 if let Some(v) = vote {
                     if v.term > term {
                         let current = self.persistent.read().await.current_term;
