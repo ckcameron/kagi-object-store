@@ -383,13 +383,19 @@ See [acceleration](docs/ACCELERATION.md).
 ```sh
 rustup default stable
 rustup component add rustfmt clippy
-cargo build --locked --release
+# Full release: all Cargo features, thin LTO, optimized for this host CPU.
+scripts/kagi-build
 ```
 
-Build CUDA paths when `nvcc` and the CUDA development environment are available:
+The full build requires CUDA, ROCm/HIP and OpenCL development SDKs. The two
+container Dockerfiles install the toolchains and runtime libraries automatically.
+For a smaller hardware-independent development build, use
+`KAGI_BUILD_PROFILE=portable KAGI_CPU_TARGET=portable scripts/kagi-build`.
+Bare `cargo build` retains the minimal Cargo default feature set for development
+and CI; explicit feature selection remains supported.
 
 ```sh
-cargo build --locked --release --features cuda
+scripts/kagi-build --features cuda
 ```
 
 ## Validation
@@ -486,7 +492,8 @@ The fileguard-derived security workspace and third-party dependencies retain the
 ## One-command container demo
 
 ```sh
-python3 scripts/kagi-demo                # start, test, automatically tear down
+python3 scripts/kagi-demo                # full release, start, test, tear down
+python3 scripts/kagi-demo --build-profile portable  # smaller CPU-only build
 python3 scripts/kagi-demo up             # keep six-node demo running for inspection
 python3 scripts/kagi-demo down           # remove only the demo's resources
 ```

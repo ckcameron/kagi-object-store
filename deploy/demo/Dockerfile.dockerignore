@@ -16,3 +16,11 @@
 !deploy/
 !deploy/demo/
 !deploy/demo/bootstrap.sh
+!cuda/
+!cuda/**
+!hip/
+!hip/**
+!native/
+!native/**
+!deploy/container/
+!deploy/container/*.sh

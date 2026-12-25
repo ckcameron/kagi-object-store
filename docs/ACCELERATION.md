@@ -9,14 +9,46 @@ can use their compatible AVX-512 subsets; the GF(256) operation does not benefit
 from unrelated floating-point or neural-network instructions. The field remains
 0x11d: substituting the AES field used by some instructions would corrupt parity.
 
-`scripts/kagi-build` defaults to a portable x86-64 release. Set `KAGI_CPU_TARGET`
-to `native`, `avx2`, `avx512`, `avx10.1`, or `avx10.2` for a deliberately restricted
-build. These builds require matching deployment CPUs, including in dependencies;
+`scripts/kagi-build` defaults to a full-feature, native-CPU release with thin LTO
+and one codegen unit. It requires all GPU SDKs. Use `KAGI_CPU_TARGET=portable`
+for a distributable x86-64 binary, or `KAGI_BUILD_PROFILE=portable` to omit the
+GPU SDK-dependent features while retaining runtime-dispatched CPU acceleration
+and network/security features. Explicit Cargo feature flags override profile
+selection. Set `KAGI_CPU_TARGET` to `avx2`, `avx512`, `avx10.1`, or `avx10.2`
+for deliberately restricted builds. These builds require matching deployment CPUs, including in dependencies;
 they are not made portable by Kagi's own runtime checks. AVX10 flags require a
 compiler advertising that target feature. The tested Rust compiler still marks
 AVX10 target flags as unstable; those restricted builds are experimental, and no
 AVX10-capable processor was available for execution testing. ARM is not part of this release's
 validation target.
+
+## Container builds
+
+The demo and CSI Dockerfiles default to `KAGI_BUILD_PROFILE=full` on linux/amd64.
+The Debian Trixie build stage installs CUDA 12.4 and HIP/ROCm 5.7 toolchains,
+OpenCL headers and a pinned AOCL-LibMem source build; the runtime installs
+CUDA, HIP, OpenCL (Mesa Rusticl by default, ROCm available as an alternate ICD), ISA-L, Intel IPP and oneTBB, plus the
+AOCL library. Only runtime libraries and the application are copied into the
+final image, not the compilers. `KAGI_BUILD_PROFILE=portable` omits GPU SDKs and
+vendor IPP/AOCL runtimes (built-in fallback remains available); it does include
+ISA-L and TBB. Container CPU code is intentionally distributable, with runtime
+dispatch rather than the builder machine's CPU instructions.
+
+Build arguments `KAGI_CUDA_ARCH` (comma-separated compute capability numbers)
+and `KAGI_HIP_ARCH` (comma-separated `gfx` targets) select GPU code objects.
+Trixie ships Mesa Rusticl for Intel Iris/AMD Radeon OpenCL; the image sets `RUSTICL_ENABLE=iris,radeonsi`. Intel NEO's `intel-opencl-icd` package is not available in Trixie, so no mixed-suite packages are used. Trixie explicitly declares `rocm-opencl-icd` and `mesa-opencl-icd` mutually incompatible. For AMD-only deployments that prefer ROCm's OpenCL implementation, pass `--build-arg KAGI_OPENCL_ICD=rocm`; the HIP runtime and all Cargo features are included with either ICD. Intel IPP remains installed from the signed oneAPI repository.
+
+The default CUDA targets are 75, 80, 86, 89, 90 with PTX for the last target;
+HIP defaults to gfx900, gfx906, gfx908, gfx90a, gfx1030, gfx1100, gfx1103.
+A matching host GPU, driver, runtime compatibility and container device access
+are still mandatory. NVIDIA devices require host driver injection (e.g. NVIDIA
+Container Toolkit); HIP requires access to `/dev/kfd` and the appropriate
+`/dev/dri` render device. The demo does not grant device access automatically.
+The feature flags `fhe-cat` and `fhe-cheddar` are currently empty placeholders,
+so enabling all Cargo features does not implement those FHE backends.
+
+The full-feature-container workflow tests image construction and CPU-only startup.
+Physical accelerator execution remains the separate hardware validation gate.
 
 ## Compiled optional paths
 

@@ -7,18 +7,22 @@ kagi-build \- build Kagi in release mode for a selected x86-64 CPU target
 .RI [ cargo-build-arguments ]
 .SH DESCRIPTION
 Appends CPU targeting flags to
+.B KAGI_BUILD_PROFILE
+Choose full (default, CUDA/HIP/OpenCL SDKs required) or portable (no GPU SDKs).
+.TP
 .B RUSTFLAGS
 and invokes
-.B cargo build \-\-release
+.B cargo build \-\-locked \-\-release
 from the repository root.
-Additional arguments are passed to Cargo.
+By default enables all Cargo features, thin LTO, and one codegen unit.
+Additional arguments are passed to Cargo; explicit feature flags override the profile.
 .SH ENVIRONMENT
 .TP
 .B KAGI_CPU_TARGET
 Choose
-.B portable
+.B native
 (the default),
-.BR native ,
+.BR portable ,
 .BR avx2 ,
 .BR avx512 ,
 .BR avx10.1 ,
@@ -28,12 +32,15 @@ Deploy a nonportable build only on CPUs supporting its selected features.
 The helper checks that the Rust toolchain recognizes AVX10 before using
 an AVX10 target.
 .TP
+.B KAGI_BUILD_PROFILE
+Choose full (default, CUDA/HIP/OpenCL SDKs required) or portable (no GPU SDKs).
+.TP
 .B RUSTFLAGS
 Existing Rust compiler flags.
 The selected CPU flags are appended to this value.
 .SH EXAMPLE
 .nf
-KAGI_CPU_TARGET=portable scripts/kagi-build \-\-locked \-\-bin kagi-config
+KAGI_BUILD_PROFILE=portable KAGI_CPU_TARGET=portable scripts/kagi-build \-\-bin kagi-config
 .fi
 .SH SEE ALSO
 .BR kagi-bench (1),

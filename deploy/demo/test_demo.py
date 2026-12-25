@@ -34,6 +34,16 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(len(c["post_quantum"]["peer_public_keys"]), 5)
         self.assertTrue(c["post_quantum"]["required"])
 
+    def test_full_default_and_portable_opt_out(self):
+        for profile in ("full", "portable"):
+            with tempfile.TemporaryDirectory() as temporary:
+                state = Path(temporary) / "demo"
+                example = demo.Demo(state, 10) if profile == "full" else demo.Demo(state, 10, build_profile=profile)
+                with patch.object(demo, "command", side_effect=RuntimeError("stop after build invocation")) as cmd:
+                    with self.assertRaisesRegex(RuntimeError, "stop after build invocation"):
+                        example.up()
+                    self.assertIn(f"KAGI_BUILD_PROFILE={profile}", cmd.call_args.args)
+
     def test_plan_keeps_ids_domains_and_geometry(self):
         plan = self.plan()
         hosts = demo.planned_hosts(plan)

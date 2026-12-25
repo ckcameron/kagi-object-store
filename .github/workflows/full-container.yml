@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+name: full-feature-container
+on:
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'src/**'
+      - 'cuda/**'
+      - 'hip/**'
+      - 'native/**'
+      - 'security/kagi-guard-common/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'vendor/**'
+      - 'scripts/kagi-demo'
+      - 'scripts/kagi-build'
+      - '.github/workflows/full-container.yml'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/**'
+      - 'src/**'
+      - 'cuda/**'
+      - 'hip/**'
+      - 'native/**'
+      - 'security/kagi-guard-common/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'vendor/**'
+      - 'scripts/kagi-demo'
+      - 'scripts/kagi-build'
+      - '.github/workflows/full-container.yml'
+permissions:
+  contents: read
+jobs:
+  full-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [demo, csi]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise full default demo image
+        if: matrix.image == 'demo'
+        run: python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-full-demo" run
+      - name: Build default CSI image and check runtime dependencies
+        if: matrix.image == 'csi'
+        run: docker build -f deploy/kubernetes/csi/Dockerfile -t kagi-csi:full-ci .
+      - name: Remove any remaining test demo
+        if: always() && matrix.image == 'demo'
+        run: python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-full-demo" down
