@@ -931,16 +931,22 @@ impl RaftNode {
         }
     }
     async fn step_down(&self, term: u64, leader: Option<String>) -> Result<()> {
-        {
-            let mut p = self.persistent.write().await;
-            if term > p.current_term {
-                p.current_term = term;
-                p.voted_for = None
-            }
+        let mut p = self.persistent.write().await;
+        // A delayed reply from an older RPC cannot erase the current leader or
+        // refresh its election clock. A None leader is only used by callers
+        // observing a newer term, not to replace a known same-term leader.
+        if term < p.current_term || (term == p.current_term && leader.is_none()) {
+            return Ok(());
         }
+        if term > p.current_term {
+            p.current_term = term;
+            p.voted_for = None;
+        }
+        // Term, role, leader and election clock change in this lock order.
         *self.role.write().await = Role::Follower;
         *self.leader.write().await = leader;
         *self.last_contact_ms.write().await = now_ms();
+        drop(p);
         self.persist().await
     }
     pub async fn request_vote(&self, r: VoteRequest) -> Result<VoteResponse> {
@@ -963,7 +969,8 @@ impl RaftNode {
         if r.term > p.current_term {
             p.current_term = r.term;
             p.voted_for = None;
-            *self.role.write().await = Role::Follower
+            *self.role.write().await = Role::Follower;
+            *self.leader.write().await = None;
         }
         let li = p.log.last().map(|e| e.index).unwrap_or(0);
         let lt = p.log.last().map(|e| e.term).unwrap_or(0);
@@ -994,6 +1001,16 @@ impl RaftNode {
         }
         self.step_down(r.term, Some(r.leader_id)).await?;
         let mut p = self.persistent.write().await;
+        // step_down persists before we acquire this log write guard. Another
+        // AppendEntries or RequestVote may have advanced the term in between.
+        // Check while holding the very guard that protects the mutations below.
+        if r.term < p.current_term {
+            return Ok(AppendResponse {
+                term: p.current_term,
+                success: false,
+                match_index: p.log.last().map(|e| e.index).unwrap_or(0),
+            });
+        }
         if r.prev_log_index > 0 {
             match p.log.iter().find(|e| e.index == r.prev_log_index) {
                 Some(e) if e.term == r.prev_log_term => {}
@@ -1061,6 +1078,9 @@ impl RaftNode {
         }
         let (entry, prev_i, prev_t) = {
             let mut p = self.persistent.write().await;
+            if !self.is_leader().await {
+                bail!("leadership changed before proposal");
+            }
             if p.log.iter().any(|e| {
                 e.index > p.commit_index
                     && matches!(
@@ -1473,29 +1493,40 @@ impl RaftNode {
             if !self.membership().await.voters.contains_key(&self.node_id) {
                 continue;
             }
-            let elapsed = now_ms().saturating_sub(*self.last_contact_ms.read().await) as u64;
-            let timeout = election_timeout_ms(
-                &self.node_id,
-                self.persistent.read().await.current_term,
-                self.election_min_ms,
-                self.election_max_ms,
-            );
-            if elapsed < timeout {
-                continue;
-            }
             let (term, li, lt) = {
                 let mut p = self.persistent.write().await;
+                // A heartbeat can arrive just before this write lock is
+                // acquired, so check the current term and clock under it.
+                let elapsed = now_ms().saturating_sub(*self.last_contact_ms.read().await) as u64;
+                let timeout = election_timeout_ms(
+                    &self.node_id,
+                    p.current_term,
+                    self.election_min_ms,
+                    self.election_max_ms,
+                );
+                if elapsed < timeout || self.is_leader().await {
+                    continue;
+                }
                 p.current_term += 1;
                 p.voted_for = Some(self.node_id.clone());
+                *self.role.write().await = Role::Candidate;
+                *self.leader.write().await = None;
+                *self.last_contact_ms.write().await = now_ms();
                 (
                     p.current_term,
                     p.log.last().map(|e| e.index).unwrap_or(0),
                     p.log.last().map(|e| e.term).unwrap_or(0),
                 )
             };
-            let _ = self.persist().await;
-            *self.role.write().await = Role::Candidate;
-            *self.last_contact_ms.write().await = now_ms();
+            if self.persist().await.is_err() {
+                // Do not solicit votes for a term that was not made durable.
+                let p = self.persistent.read().await;
+                let mut role = self.role.write().await;
+                if p.current_term == term && *role == Role::Candidate {
+                    *role = Role::Follower;
+                }
+                continue;
+            }
             let mut votes = std::collections::BTreeSet::new();
             votes.insert(self.node_id.clone());
             let peers = self.peers.read().await.clone();
@@ -1548,15 +1579,24 @@ impl RaftNode {
                     .count()
                     >= membership.quorum()
             };
-            if election_ok
-                && self.persistent.read().await.current_term == term
-                && *self.role.read().await == Role::Candidate
+            // Holding the term guard while updating the role prevents a late
+            // election result from becoming leader after a new-term append.
+            let mut became_leader = false;
             {
-                *self.role.write().await = Role::Leader;
-                *self.leader.write().await = Some(self.node_id.clone());
-                self.send_heartbeat().await
-            } else {
-                *self.role.write().await = Role::Follower
+                let p = self.persistent.read().await;
+                let mut role = self.role.write().await;
+                if p.current_term == term && *role == Role::Candidate {
+                    *role = if election_ok {
+                        *self.leader.write().await = Some(self.node_id.clone());
+                        became_leader = true;
+                        Role::Leader
+                    } else {
+                        Role::Follower
+                    };
+                }
+            }
+            if became_leader {
+                self.send_heartbeat().await;
             }
         }
     }
@@ -1580,6 +1620,117 @@ mod regression_tests {
             election_timeout_ms("demo-host-1", 1, 3_000, 9_000)
         );
         assert_eq!(election_timeout_ms("node", 1, 100, 100), 100);
+    }
+
+    #[tokio::test]
+    async fn stale_append_cannot_overwrite_higher_term_or_apply_old_log() {
+        let (state, root) = crate::security_integration_tests::fixture().await;
+        let node = state.meta;
+        node.persistent.write().await.current_term = 1;
+        // The integrated receiver accepts AppendEntries only from current voters.
+        // Configure the authorized old/new leaders in this isolated fixture.
+        let mut membership = node.membership().await;
+        for id in ["older-leader", "current-leader"] {
+            membership.voters.insert(
+                id.into(),
+                RaftPeer {
+                    id: id.into(),
+                    endpoint: "https://127.0.0.1:1".into(),
+                    site: None,
+                    rack: None,
+                    pq_public_key_b64: None,
+                },
+            );
+        }
+        node.store.state.write().await.membership = Some(membership);
+
+        // Hold persistence so the append accepts term 2, then awaits durability
+        // in step_down. Advance to term 3 before that append can touch the log.
+        let persist_guard = node.persistence_lock.lock().await;
+        let append_node = node.clone();
+        let append = tokio::spawn(async move {
+            append_node
+                .append_entries(AppendRequest {
+                    term: 2,
+                    leader_id: "older-leader".into(),
+                    prev_log_index: 0,
+                    prev_log_term: 0,
+                    entries: vec![LogEntry {
+                        term: 2,
+                        index: 1,
+                        command: MetadataCommand::PutBucket {
+                            bucket: BucketRecord {
+                                name: "stale-bucket".into(),
+                                ..Default::default()
+                            },
+                        },
+                    }],
+                    leader_commit: 1,
+                })
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if node.persistent.read().await.current_term == 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("append entered its durability wait");
+
+        let vote_node = node.clone();
+        let candidate_id = node.node_id.clone();
+        let vote = tokio::spawn(async move {
+            vote_node
+                .request_vote(VoteRequest {
+                    term: 3,
+                    candidate_id,
+                    last_log_index: 0,
+                    last_log_term: 0,
+                })
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if node.persistent.read().await.current_term == 3 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("new-term vote entered its durability wait");
+        drop(persist_guard);
+        assert!(vote.await.unwrap().vote_granted);
+        let response = append.await.unwrap();
+        assert_eq!(response.term, 3);
+        assert!(!response.success);
+        let current = node.status().await;
+        assert_eq!(current.commit_index, 0);
+        assert_eq!(current.last_log_index, 0);
+        assert!(!node
+            .store
+            .state()
+            .await
+            .buckets
+            .contains_key("stale-bucket"));
+
+        *node.leader.write().await = Some("current-leader".into());
+        let contact = *node.last_contact_ms.read().await;
+        node.step_down(2, Some("older-leader".into()))
+            .await
+            .unwrap();
+        node.step_down(3, None).await.unwrap();
+        assert_eq!(
+            node.status().await.leader.as_deref(),
+            Some("current-leader")
+        );
+        assert_eq!(*node.last_contact_ms.read().await, contact);
+        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
     #[tokio::test]
