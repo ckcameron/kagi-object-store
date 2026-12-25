@@ -185,29 +185,34 @@ fn authorize(
     admin: bool,
     policy: &str,
     operation: u32,
-) -> std::result::Result<(), Response> {
+) -> std::result::Result<(), Box<Response>> {
     if !st.web_console.enabled {
-        return Err(StatusCode::NOT_FOUND.into_response());
+        return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     }
     if console_auth(st, h, admin).is_none() {
-        return Err(webui::unauthorized());
+        return Err(Box::new(webui::unauthorized()));
     }
     if !st.security.check(policy, operation, true) {
-        return Err(error(StatusCode::FORBIDDEN, "Kagi policy denied operation"));
+        return Err(Box::new(error(
+            StatusCode::FORBIDDEN,
+            "Kagi policy denied operation",
+        )));
     }
     Ok(())
 }
 
-async fn leader(st: &V6State) -> std::result::Result<raftmeta::RaftStatus, Response> {
+async fn leader(st: &V6State) -> std::result::Result<raftmeta::RaftStatus, Box<Response>> {
     let s = st.meta.status().await;
     if !st.meta.is_leader().await {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({
-                "error":"submit this operation to the metadata leader", "leader":s.leader
-            })),
-        )
-            .into_response());
+        return Err(Box::new(
+            (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error":"submit this operation to the metadata leader", "leader":s.leader
+                })),
+            )
+                .into_response(),
+        ));
     }
     Ok(s)
 }
@@ -220,7 +225,7 @@ pub(crate) async fn cluster(State(st): State<V6State>, headers: HeaderMap) -> Re
         "@api/v1/raft/status",
         security::common::OP_GETATTR,
     ) {
-        return r;
+        return *r;
     }
     if !st
         .security
@@ -276,6 +281,7 @@ pub(crate) async fn cluster(State(st): State<V6State>, headers: HeaderMap) -> Re
                             .check(target, security::common::OP_GETATTR, true))
                     {
                         task["target"] = serde_json::json!("[object hidden]");
+                        task["message"] = serde_json::json!("[object-specific detail hidden]");
                     }
                 }
             }
@@ -317,12 +323,12 @@ pub(crate) async fn change_membership(
         "@api/v1/raft/membership",
         security::common::OP_WRITE,
     ) {
-        return r;
+        return *r;
     }
     let _guard = st.management_lock.lock().await;
     let s = match leader(&st).await {
         Ok(s) => s,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     if s.joint {
         return error(
@@ -469,7 +475,7 @@ pub(crate) async fn add_capacity(
         "@api/v1/capacity",
         security::common::OP_WRITE,
     ) {
-        return r;
+        return *r;
     }
     if !st.security.check(
         &format!("@api/v1/capacity/{}", req.host),
@@ -480,7 +486,7 @@ pub(crate) async fn add_capacity(
     }
     let _guard = st.management_lock.lock().await;
     if let Err(r) = leader(&st).await {
-        return r;
+        return *r;
     }
     let config = effective_cluster_config(&st).await;
     if config.placement_plan.is_some() {
@@ -532,11 +538,11 @@ pub(crate) async fn rebalance(
         "@api/v1/capacity",
         security::common::OP_WRITE,
     ) {
-        return r;
+        return *r;
     }
     let _guard = st.management_lock.lock().await;
     if let Err(r) = leader(&st).await {
-        return r;
+        return *r;
     }
     if st.data.cfg.placement_plan.is_some() {
         return error(
@@ -593,10 +599,10 @@ async fn object_task(st: V6State, headers: HeaderMap, key: String, kind: &'stati
         "@api/v1/scrub"
     };
     if let Err(r) = authorize(&st, &headers, true, policy, op) {
-        return r;
+        return *r;
     }
     if let Err(r) = leader(&st).await {
-        return r;
+        return *r;
     }
     let Some(m) = st.meta.store.get(&key).await else {
         return error(StatusCode::NOT_FOUND, "object not found");
@@ -679,6 +685,20 @@ async fn object_task(st: V6State, headers: HeaderMap, key: String, kind: &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn capacity_admission_cannot_overflow_aggregate_bytes() {
+        let (st, root) = crate::security_integration_tests::fixture().await;
+        let h = &st.data.cfg.hosts[0];
+        let mut extra = h.disks[0].clone();
+        extra.id = "overflow-probe".to_string();
+        extra.capacity_bytes = u64::MAX;
+        assert!(!capacity_total_fits(&st.data.cfg, &h.id, &extra));
+        extra.capacity_bytes = 4096;
+        assert!(capacity_total_fits(&st.data.cfg, &h.id, &extra));
+        drop(st);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn task_records_never_claim_unconfirmed_completion() {
         let tracker = TaskTracker::default();

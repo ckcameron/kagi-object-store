@@ -3107,6 +3107,23 @@ async fn capacity_add(
     capacity_add_unlocked(&st, host, req).await
 }
 
+/// Capacity replacements on the legacy native API must not overflow the
+/// aggregate byte count (the console itself only admits new disk IDs).
+fn capacity_total_fits(config: &ClusterConfig, host: &str, disk: &PeerDisk) -> bool {
+    config
+        .hosts
+        .iter()
+        .flat_map(|h| {
+            h.disks
+                .iter()
+                .filter(move |d| h.id != host || d.id != disk.id)
+        })
+        .try_fold(disk.capacity_bytes, |total, d| {
+            total.checked_add(d.capacity_bytes)
+        })
+        .is_some()
+}
+
 async fn capacity_add_unlocked(st: &V6State, host: String, req: AddCapacityRequest) -> Response {
     let _foreground = st.maintenance.foreground();
     if !st.meta.is_leader().await {
@@ -3129,10 +3146,18 @@ async fn capacity_add_unlocked(st: &V6State, host: String, req: AddCapacityReque
         )
             .into_response();
     }
-    if req.disk.capacity_bytes == 0 || req.disk.weight <= 0.0 {
+    if req.disk.capacity_bytes == 0 || !req.disk.weight.is_finite() || req.disk.weight <= 0.0 {
         return (
             StatusCode::BAD_REQUEST,
             "capacity_bytes and weight must be positive",
+        )
+            .into_response();
+    }
+    let effective = effective_cluster_config(st).await;
+    if !capacity_total_fits(&effective, &host, &req.disk) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "aggregate storage capacity exceeds the supported byte range",
         )
             .into_response();
     }
@@ -3154,25 +3179,21 @@ async fn capacity_add_unlocked(st: &V6State, host: String, req: AddCapacityReque
                 .into_response();
         }
     }
-    let epoch = st
-        .meta
-        .store
-        .state()
-        .await
-        .placement_epoch
-        .saturating_add(1);
-    match committed(&st,MetadataCommand::AddCapacity {
+    let Some(epoch) = st.meta.store.state().await.placement_epoch.checked_add(1) else {
+        return (StatusCode::CONFLICT, "placement epoch exhausted").into_response();
+    };
+    match committed(st,MetadataCommand::AddCapacity {
         host:host.clone(),disk:req.disk.clone()
     }
     ).await {
-        Ok(_)=>match committed(&st,MetadataCommand::SetPlacementEpoch {
+        Ok(_)=>match committed(st,MetadataCommand::SetPlacementEpoch {
             epoch
         }
         ).await {
             Ok(i)=>(StatusCode::OK,Json(serde_json::json!( {
                 "host":host,"disk":req.disk,"placement_epoch":epoch,"raft_index":i,"rebalance":"scheduled"
             }
-            ))).into_response(),Err(e)=>(StatusCode::SERVICE_UNAVAILABLE,e.to_string()).into_response()
+            ))).into_response(),Err(e)=>(StatusCode::SERVICE_UNAVAILABLE,format!("capacity committed; rebalance epoch update not confirmed: {e}. Inspect capacity before retrying.")).into_response()
         },
         Err(e)=>(StatusCode::SERVICE_UNAVAILABLE,e.to_string()).into_response()
     }
@@ -3566,7 +3587,7 @@ async fn local_console_summary(st: &V6State) -> serde_json::Value {
         .iter()
         .flat_map(|h| h.disks.iter())
         .map(|d| d.capacity_bytes)
-        .sum::<u64>();
+        .fold(0u64, u64::saturating_add);
     let (site, rack) = host_site_rack(st);
     serde_json::json!( {
         "node_id":st.data.local_host,"reachable":true,"raft_node_id":raft.node_id,"commit_index":raft.commit_index,"last_applied":raft.last_applied,"last_log_index":raft.last_log_index,"quorum":raft.quorum,"voters":raft.voters,"joint":raft.joint,"tasks":st.tasks.snapshot(),"site":site,"rack":rack,"role":format!("{:?}",raft.role).to_lowercase(),"term":raft.term,"leader":raft.leader,"objects":objects,"logical_bytes":logical_bytes,"physical_bytes":physical_bytes,"fragments":fragments,"healthy_resources":healthy,"capacity_bytes":capacity,"placement_epoch":ms.placement_epoch,"pending_gc":ms.garbage.len(),"snapshots":ms.snapshots.len(),"buckets":ms.buckets.len(),"system":webui::system_stats(),"telemetry":st.telemetry.current(),"maintenance":st.maintenance.status()
