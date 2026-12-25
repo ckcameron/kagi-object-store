@@ -18,6 +18,7 @@ import sys
 import time
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -160,7 +161,9 @@ def make_config(node, project, join, join_hash, metadata, hosts=None, plan=None)
             "peer_public_keys": {h["id"]: f"/demo/pki/{n}.pub" for n, h in hosts.items() if n != node},
         },
         "web_console": {"enabled": True, "userdb": "/demo/users.yaml",
-                        "log_path": "/demo/data/kagi.log"},
+                        "log_path": "/demo/data/kagi.log",
+                        # Explicitly bind the console admin to the native demo identity.
+                        "object_unix_identities": {"admin": {"uid": 1000, "gids": [1000]}}},
     }
 
 
@@ -456,6 +459,61 @@ class Demo:
         print(f"PASS: generated admin credentials and admin-only authorization on all {len(endpoints)} nodes.",
               flush=True)
 
+    def check_console_objects(self, endpoint, native_key, native_payload):
+        if self.console_user != "admin":
+            return
+        auth = (self.console_user, read_text(self.state / "password"))
+        def ui_path(key):
+            return "/ui/api/object-data/" + urllib.parse.quote(key, safe="")
+        def must_reject(path, status, method="GET", data=None, **kwargs):
+            try:
+                self.request(endpoint, path, method, data, **kwargs)
+            except urllib.error.HTTPError as error:
+                if error.code != status:
+                    raise
+            else:
+                raise RuntimeError(f"{method} {path} unexpectedly succeeded; expected {status}")
+
+        # A native-written object is readable using the configured console identity.
+        if self.request(endpoint, ui_path(native_key), auth=auth) != native_payload:
+            raise RuntimeError("Console download differs from native-written bytes")
+
+        key = "demo-ui-" + uuid.uuid4().hex + "/binary % #.bin"
+        path = ui_path(key)
+        payload = bytes(range(256)) * 8
+        # Native UID headers by themselves do not authenticate a console request.
+        must_reject(path, 401, "PUT", payload)
+        must_reject(path, 401)
+        must_reject(path, 401, "DELETE")
+        self.request(endpoint, path, "PUT", payload, auth=auth)
+        if self.request(endpoint, path, auth=auth) != payload:
+            raise RuntimeError("Console binary PUT/GET mismatch")
+        self.request(endpoint, path, "DELETE", auth=auth)
+        must_reject(path, 404, auth=auth)
+
+        # The retention setting is an absolute UTC deadline inherited from the
+        # bucket policy. Logical DELETE must not purge a retained object version.
+        bucket = "demo-worm-" + uuid.uuid4().hex
+        until = int(time.time() * 1000) + 300000
+        policy = {"name": bucket, "default_worm": {"mode": "compliance",
+                  "retain_until_unix_ms": until, "legal_hold": False},
+                  "versioning": True}
+        self.request(endpoint, "/ui/api/buckets", "POST", json.dumps(policy).encode(),
+                     auth=auth, content_type="application/json")
+        locked_key = bucket + "/retained"
+        locked_path = ui_path(locked_key)
+        manifest = json.loads(self.request(endpoint, locked_path, "PUT", payload, auth=auth))
+        if manifest["worm"]["mode"] != "compliance" or manifest["worm"]["retain_until_unix_ms"] != until:
+            raise RuntimeError("Console PUT did not inherit bucket retention")
+        self.request(endpoint, locked_path, "DELETE", auth=auth)
+        must_reject(locked_path, 404, auth=auth)
+        version_path = f"/v1/object-version/{manifest['version']}/" + urllib.parse.quote(locked_key, safe="")
+        if self.request(endpoint, version_path) != payload:
+            raise RuntimeError("Logical console deletion purged a retained version")
+        must_reject(version_path, 423, "DELETE")
+        print("PASS: authenticated console binary PUT/GET/DELETE, native object download, and retained version preservation.",
+              flush=True)
+
     def smoke(self, retain=False):
         leader, endpoints = self.ready()
         self.check_console_admin(endpoints)
@@ -483,6 +541,7 @@ class Demo:
                     raise RuntimeError("Stored fragments differ from their planned destinations")
         if self.request(endpoints[leader], path) != payload:
             raise RuntimeError("Retrieved object differs from the original bytes")
+        self.check_console_objects(endpoints[leader], key, payload)
         if not retain:
             self.request(endpoints[leader], path, "DELETE")
             try:

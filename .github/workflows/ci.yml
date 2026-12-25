@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test object console browser helpers
+        run: node --test deploy/demo/test_console_objects.js
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

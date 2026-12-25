@@ -14,6 +14,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -35,6 +36,18 @@ pub struct WebConsoleConfig {
     /// Maximum log lines returned per request. Default: 500.
     #[serde(default = "default_log_lines")]
     pub max_log_lines: usize,
+    /// Optional explicit bindings of authenticated console accounts to native ACL identities.
+    /// Unmapped accounts have only their server-derived console principal and EVERYONE@.
+    #[serde(default)]
+    pub object_unix_identities: BTreeMap<String, ConsoleUnixIdentity>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleUnixIdentity {
+    pub uid: u32,
+    #[serde(default)]
+    pub gids: Vec<u32>,
 }
 
 fn default_enabled() -> bool {
@@ -59,6 +72,7 @@ impl Default for WebConsoleConfig {
             userdb: default_userdb(),
             log_path: default_log_path(),
             max_log_lines: default_log_lines(),
+            object_unix_identities: BTreeMap::new(),
         }
     }
 }
@@ -356,13 +370,30 @@ canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;borde
 </section>
 
 <section data-page="objects">
+  <div class="card">
+    <h2>Object operations</h2>
+    <p class="muted">Open the elected Raft leader's console for PUT, GET and DELETE. Writes require an administrator account with the object's native ACL permissions. Transfers are limited to 16 MiB in the browser; use the native client for larger objects.</p>
+    <div class="row"><input id="operationKey" class="grow" placeholder="Object key, e.g. demo/example.txt" aria-label="Object key"><input id="uploadFile" type="file" aria-label="Object file"></div>
+    <div class="row"><button id="putObject">PUT file (admin)</button><button id="getObject">GET / download</button><button id="deleteObject">DELETE (admin)</button></div>
+    <p class="muted">PUT inherits the bucket's WORM default and creates a version. DELETE creates a logical delete marker, not a version purge or governance bypass.</p>
+    <p id="operationStatus" role="status" aria-live="polite" style="white-space:pre-wrap"></p>
+  </div>
   <div class="card"><h2>Object explorer</h2><div class="row"><input id="prefix" class="grow" placeholder="prefix / bucket / object key"><button id="search">Search</button></div><div id="objects"></div></div>
   <div class="card"><h2>Object detail</h2><div id="objectDetail" class="muted">Select an object.</div></div>
 </section>
 
 <section data-page="buckets">
   <div class="grid">
-    <div class="card"><h2>Create/update bucket</h2><div class="row"><input id="bucketName" placeholder="bucket name"><select id="wormMode"><option>none</option><option>governance</option><option>compliance</option></select><input id="retainMs" placeholder="retain until epoch ms"><label><input id="legalHold" type="checkbox"> legal hold</label><label><input id="versioning" type="checkbox" checked> versioning</label><button id="saveBucket">Save</button></div></div>
+    <div class="card">
+      <h2>Create/update bucket</h2>
+      <div class="row"><input id="bucketName" placeholder="bucket name" aria-label="Bucket name"><label>Retention mode <select id="wormMode"><option>none</option><option>governance</option><option>compliance</option></select></label></div>
+      <div class="row"><label>Retention period <input id="retainAmount" type="number" min="1" max="100000000" step="1" placeholder="number" aria-label="Retention duration" disabled></label>
+        <select id="retainUnit" aria-label="Retention unit" disabled><option>minutes</option><option>hours</option><option selected>days</option><option>months</option><option>years</option></select></div>
+      <div id="retainPreview" class="muted" role="status">No time-based retention.</div>
+      <p class="muted">Periods are converted to an absolute UTC retention deadline at save time; days are 24 hours, months and years are calendar-based and clamp to the last valid day. Bucket defaults apply to new writes and do not remove existing object retention or legal holds.</p>
+      <div class="row"><label><input id="legalHold" type="checkbox"> legal hold</label><label><input id="versioning" type="checkbox" checked> versioning</label><button id="saveBucket">Save (admin)</button><button id="resetBucket">New bucket</button></div>
+      <p id="bucketStatus" role="status" aria-live="polite"></p>
+    </div>
     <div class="card"><h2>Buckets</h2><div id="buckets"></div></div>
   </div>
 </section>
@@ -492,9 +523,42 @@ async function performance(){
   }catch(e){q('#perfTable').textContent=e.message}
 }
 
-async function objects(){let p=encodeURIComponent(q('#prefix').value);let d=await api('/ui/api/objects?prefix='+p);q('#objects').innerHTML='<table><tr><th>Key</th><th>Bytes</th><th>Version</th><th>EC</th></tr>'+d.map(o=>'<tr><td><button class=obj data-k="'+encodeURIComponent(o.key)+'">'+o.key+'</button></td><td>'+bytes(o.bytes)+'</td><td>'+o.version+'</td><td>'+o.erasure_scheme+' '+o.data_shards+'+'+o.parity_shards+'</td></tr>').join('')+'</table>';document.querySelectorAll('.obj').forEach(b=>b.addEventListener('click',()=>detail(decodeURIComponent(b.dataset.k))))}
+// The explorer uses textContent and DOM nodes for attacker-controlled object keys and bucket names.
+function consoleTable(columns,rows){
+  const table=document.createElement('table'),header=table.insertRow();
+  columns.forEach(name=>{const th=document.createElement('th');th.textContent=name;header.append(th)});
+  for(const cells of rows){
+    const row=table.insertRow();
+    for(const value of cells){
+      const cell=row.insertCell();
+      if(value instanceof Node)cell.append(value);
+      else cell.textContent=String(value??'');
+    }
+  }
+  return table;
+}
+function objectPath(key,metadata=false){
+  if(!key||['.','..','/'].includes(key)||/[\x00-\x1f\x7f]/.test(key)||new TextEncoder().encode(key).length>4096)
+    throw new Error('Enter a valid object key (max 4096 UTF-8 bytes).');
+  // Encode the whole key, including slashes, to preserve exact object identity
+  // without letting the browser normalize path components.
+  return (metadata?'/ui/api/object/':'/ui/api/object-data/')+encodeURIComponent(key);
+}
+async function objects(){
+  try{
+    const d=await api('/ui/api/objects?prefix='+encodeURIComponent(q('#prefix').value));
+    q('#objects').replaceChildren(consoleTable(['Key','Bytes','Version','EC'],d.map(o=>{
+      const button=document.createElement('button');button.textContent=o.key;
+      button.addEventListener('click',()=>{
+        q('#operationKey').value=o.key;
+        detail(o.key).catch(e=>q('#objectDetail').textContent=e.message);
+      });
+      return [button,bytes(o.bytes),o.version,o.erasure_scheme+' '+o.data_shards+'+'+o.parity_shards];
+    })));
+  }catch(e){q('#objects').textContent=e.message}
+}
 async function detail(k){
-  const d=await api('/ui/api/object/'+k.split('/').map(encodeURIComponent).join('/'));
+  const d=await api(objectPath(k,true));
   const title=document.createElement('h3'),info=document.createElement('pre');
   title.textContent=d.manifest.key+' · '+d.manifest.erasure_scheme+' · '+bytes(d.manifest.bytes);
   if(d.key_position_hex)d.manifest.key_position=d.key_position_hex;
@@ -508,8 +572,119 @@ async function detail(k){
   info.textContent=JSON.stringify(d,null,2);
   q('#objectDetail').replaceChildren(title,info);
 }
-async function buckets(){let d=await api('/ui/api/buckets');q('#buckets').innerHTML='<table><tr><th>Name</th><th>WORM</th><th>Versioning</th></tr>'+Object.values(d).map(b=>'<tr><td>'+b.name+'</td><td>'+b.default_worm.mode+(b.default_worm.legal_hold?' + hold':'')+'</td><td>'+b.versioning+'</td></tr>').join('')+'</table>'}
-async function saveBucket(){let body={name:q('#bucketName').value,default_worm:{mode:q('#wormMode').value,retain_until_unix_ms:q('#retainMs').value?Number(q('#retainMs').value):null,legal_hold:q('#legalHold').checked},versioning:q('#versioning').checked,tags:{}};await api('/ui/api/buckets',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});buckets()}
+async function objectOperation(method){
+  const status=q('#operationStatus'),key=q('#operationKey').value;
+  const controls=['#putObject','#getObject','#deleteObject'].map(q);
+  try{
+    const path=objectPath(key),file=q('#uploadFile').files[0];
+    if(method==='PUT'){
+      if(!file)throw new Error('Choose a file to upload.');
+      if(file.size>16*1024*1024)throw new Error('Choose a file of 16 MiB or less, or use the native client.');
+      if(!confirm('PUT file '+file.name+' to key '+key+'? This creates a new version if the key exists.'))return;
+    }
+    if(method==='DELETE'&&!confirm('Logically DELETE '+key+'? This creates a delete marker; historical versions and WORM data remain.'))return;
+    controls.forEach(button=>button.disabled=true);
+    status.textContent=method+' '+key+'…';
+    // Do not follow redirects with cached HTTP authentication or submit caller-controlled identity headers.
+    const opts={method,credentials:'same-origin',redirect:'error',cache:'no-store'};
+    if(method==='PUT'){opts.headers={'content-type':'application/octet-stream'};opts.body=file}
+    const response=await fetch(path,opts);
+    if(!response.ok)throw new Error('HTTP '+response.status+': '+(await response.text()).slice(0,2000));
+    if(method==='GET'){
+      const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
+      link.href=url;link.download=key.split('/').filter(Boolean).at(-1)||'object.bin';
+      document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      status.textContent='GET '+key+': '+bytes(blob.size)+' downloaded.';
+    }else{
+      status.textContent=method+' '+key+' succeeded'+(method==='DELETE'?' (logical marker).':'.');
+      if(method==='PUT')await detail(key).catch(e=>q('#objectDetail').textContent=e.message);
+      else q('#objectDetail').textContent='Object logically deleted; historical versions remain.';
+      await objects();
+    }
+  }catch(e){status.textContent=e.message}
+  finally{controls.forEach(button=>button.disabled=false)}
+}
+
+// Positive whole units; UTC calendar months/years clamp Jan 31, leap days, etc.
+// Pure function separated for direct regression tests.
+function retentionDeadline(amount,unit,now=Date.now()){
+  if(!Number.isSafeInteger(amount)||amount<=0)throw new Error('Enter a positive whole retention period.');
+  let target;
+  if(unit==='minutes'||unit==='hours'||unit==='days'){
+    target=now+amount*({minutes:60000,hours:3600000,days:86400000}[unit]);
+  }else if(unit==='months'||unit==='years'){
+    const date=new Date(now),day=date.getUTCDate();
+    const months=amount*(unit==='years'?12:1);
+    if(!Number.isSafeInteger(months))throw new Error('Retention period is too large.');
+    date.setUTCDate(1);
+    date.setUTCMonth(date.getUTCMonth()+months);
+    const last=new Date(date.getTime());
+    last.setUTCMonth(last.getUTCMonth()+1,0);
+    date.setUTCDate(Math.min(day,last.getUTCDate()));
+    target=date.getTime();
+  }else throw new Error('Choose a valid retention unit.');
+  if(!Number.isSafeInteger(target)||target<=now||!Number.isFinite(new Date(target).getTime())||
+      new Date(target).getUTCFullYear()>9999)throw new Error('Retention deadline exceeds supported date range.');
+  return target;
+}
+let editingBucket=null;
+function editBucket(bucket){
+  editingBucket=bucket;q('#bucketName').value=bucket.name;
+  q('#wormMode').value=bucket.default_worm.mode;q('#retainAmount').value='';
+  q('#legalHold').checked=!!bucket.default_worm.legal_hold;
+  q('#versioning').checked=!!bucket.versioning;
+  updateRetentionPreview();
+}
+function resetBucket(){
+  editingBucket=null;q('#bucketName').value='';q('#wormMode').value='none';
+  q('#retainAmount').value='';q('#retainUnit').value='days';q('#legalHold').checked=false;
+  q('#versioning').checked=true;q('#bucketStatus').textContent='';updateRetentionPreview();
+}
+function selectedRetention(){
+  const mode=q('#wormMode').value;
+  if(mode==='none')return null;
+  if(q('#retainAmount').value===''){
+    const until=editingBucket?.default_worm?.retain_until_unix_ms;
+    if(editingBucket?.name===q('#bucketName').value&&editingBucket.default_worm.mode===mode&&Number(until)>Date.now())
+      return Number(until);
+    throw new Error('Enter a future retention period.');
+  }
+  return retentionDeadline(Number(q('#retainAmount').value),q('#retainUnit').value);
+}
+function updateRetentionPreview(){
+  const none=q('#wormMode').value==='none';
+  q('#retainAmount').disabled=none;q('#retainUnit').disabled=none;
+  try{const until=selectedRetention();q('#retainPreview').textContent=until===null?'No time-based retention.':'Retain until '+new Date(until).toISOString()}
+  catch(e){q('#retainPreview').textContent=e.message}
+}
+async function buckets(){
+  try{
+    const d=await api('/ui/api/buckets');
+    q('#buckets').replaceChildren(consoleTable(['Name','Mode','Retain until UTC','Legal hold','Versioning','Action'],Object.values(d).map(b=>{
+      const edit=document.createElement('button');edit.textContent='Edit';edit.addEventListener('click',()=>editBucket(b));
+      const until=b.default_worm.retain_until_unix_ms;
+      const date=until==null?'-':new Date(Number(until));
+      return [b.name,b.default_worm.mode,date==='-'?date:(Number.isFinite(date.getTime())?date.toISOString():'Outside browser date range'),
+        b.default_worm.legal_hold?'yes':'no',b.versioning?'yes':'no',edit];
+    })));
+  }catch(e){q('#buckets').textContent=e.message}
+}
+async function saveBucket(){
+  const status=q('#bucketStatus'),button=q('#saveBucket');
+  try{
+    const name=q('#bucketName').value,existing=editingBucket?.name===name?editingBucket:null;
+    if(!name.trim()||name.includes('/'))throw new Error('Bucket name must be one path segment.');
+    const until=selectedRetention();
+    if(!confirm('Save bucket defaults for '+name+'? This applies to subsequent writes, not existing object versions.'))return;
+    button.disabled=true;
+    const body={name,created_at_unix_ms:existing?.created_at_unix_ms||0,
+      default_worm:{mode:q('#wormMode').value,retain_until_unix_ms:until,legal_hold:q('#legalHold').checked},
+      versioning:q('#versioning').checked,tags:existing?.tags||{}};
+    const saved=await api('/ui/api/buckets',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    status.textContent='Bucket policy saved.';editBucket(saved);await buckets();
+  }catch(e){status.textContent=e.message}
+  finally{button.disabled=false}
+}
 async function logs(){let d=await api('/ui/api/logs?scope='+q('#logScope').value);q('#logs').textContent=d.lines.join('\n')}
 async function securityAudit(){try{const d=await api('/v1/monitor/audit');q('#auditFindings').textContent=d.findings.map(f=>f.severity.toUpperCase()+' · '+f.resource+' · '+f.message+'\n'+f.recommendation).join('\n\n')}catch(e){q('#auditFindings').textContent=e.message}}
 
@@ -531,8 +706,14 @@ eventSource.addEventListener('kagi',e=>{
   }
 });
 eventSource.addEventListener('gap',e=>{q('#securityEvents').textContent+='\nEvent gap: '+e.data});
-document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('section[data-page]').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.querySelector('[data-page="'+b.dataset.tab+'"]').classList.add('active');if(b.dataset.tab==='performance')performance();if(b.dataset.tab==='buckets')buckets();if(b.dataset.tab==='logs')logs();if(b.dataset.tab==='security')securityAudit()}));
-q('#search').addEventListener('click',objects);q('#saveBucket').addEventListener('click',saveBucket);q('#refreshLogs').addEventListener('click',logs);
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('section[data-page]').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.querySelector('[data-page="'+b.dataset.tab+'"]').classList.add('active');if(b.dataset.tab==='performance')performance();if(b.dataset.tab==='objects')objects();if(b.dataset.tab==='buckets')buckets();if(b.dataset.tab==='logs')logs();if(b.dataset.tab==='security')securityAudit()}));
+q('#search').addEventListener('click',objects);
+q('#putObject').addEventListener('click',()=>objectOperation('PUT'));
+q('#getObject').addEventListener('click',()=>objectOperation('GET'));
+q('#deleteObject').addEventListener('click',()=>objectOperation('DELETE'));
+q('#saveBucket').addEventListener('click',saveBucket);
+q('#resetBucket').addEventListener('click',resetBucket);
+['#wormMode','#retainAmount','#retainUnit','#bucketName'].forEach(selector=>q(selector).addEventListener('input',updateRetentionPreview));q('#refreshLogs').addEventListener('click',logs);
 overview();checkProtection();setInterval(overview,2000);setInterval(checkProtection,2000);setInterval(()=>{if(document.querySelector('[data-page="performance"]')?.classList.contains('active'))performance();if(document.querySelector('[data-page="logs"]')?.classList.contains('active'))logs()},2000);
 </script>
 </body>

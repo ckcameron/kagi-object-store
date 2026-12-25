@@ -1017,7 +1017,6 @@ struct MkdirRequest {
 }
 
 fn default_acl(headers: &axum::http::HeaderMap) -> ObjectAcl {
-    use std::collections::BTreeSet;
     let owner = headers
         .get("x-kagi-unix-uid")
         .and_then(|v| v.to_str().ok())
@@ -1042,6 +1041,11 @@ fn default_acl(headers: &axum::http::HeaderMap) -> ObjectAcl {
                 .map(|v| format!("ad-group:{}", v.trim()))
         })
         .unwrap_or_else(|| "unix-group:0".into());
+    acl_for_principals(owner, group)
+}
+
+fn acl_for_principals(owner: String, group: String) -> ObjectAcl {
+    use std::collections::BTreeSet;
     let all = [
         "read_data",
         "write_data",
@@ -1666,7 +1670,21 @@ async fn v6_put(
     Path(key): Path<String>,
     headers: axum::http::HeaderMap,
     body: Bytes,
-) -> impl IntoResponse {
+) -> Response {
+    let identity = AuthIdentity::from_headers(&headers);
+    let acl = default_acl(&headers);
+    v6_put_as(st, key, headers, body, identity, acl, false).await
+}
+
+async fn v6_put_as(
+    st: V6State,
+    key: String,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+    identity: AuthIdentity,
+    acl: ObjectAcl,
+    console: bool,
+) -> Response {
     let _foreground = st.maintenance.foreground();
     if !st.meta.is_leader().await {
         return (
@@ -1725,19 +1743,31 @@ async fn v6_put(
     };
     if let Some(p) = &parent {
         if let Some(pfs) = &p.fs {
-            let ident = AuthIdentity::from_headers(&headers);
-            if !ident.allows(&pfs.acl, "write_data") && !ident.allows(&pfs.acl, "append_data") {
+            if !identity.allows(&pfs.acl, "write_data") && !identity.allows(&pfs.acl, "append_data")
+            {
                 return StatusCode::FORBIDDEN.into_response();
             }
         }
     }
-    let old_privileged = st
-        .meta
-        .store
-        .get(&key)
-        .await
-        .and_then(|m| m.fs)
-        .is_some_and(|m| m.privileged);
+    let old_fs = st.meta.store.get(&key).await.and_then(|m| m.fs);
+    // Console users cannot replace a native ACL or overwrite a namespace directory.
+    // Native clients retain their existing gateway-provided identity/header contract.
+    if console {
+        if let Some(old) = &old_fs {
+            if old.object_type != FsObjectType::File {
+                return (StatusCode::CONFLICT, "cannot upload over a directory").into_response();
+            }
+            if !identity.allows(&old.acl, "write_data") {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
+    }
+    let old_privileged = old_fs.as_ref().is_some_and(|m| m.privileged);
+    let acl = if console {
+        old_fs.map(|old| old.acl).unwrap_or(acl)
+    } else {
+        acl
+    };
     let privileged = headers
         .get("x-kagi-privileged")
         .and_then(|v| v.to_str().ok())
@@ -1752,7 +1782,7 @@ async fn v6_put(
         parent_key,
         children: vec![],
         contents: vec![],
-        acl: default_acl(&headers),
+        acl,
     };
     let data = effective_data(&st).await;
     match put_filesystem_object(&data, &key, &body, Some(&st.health), worm, fs).await {
@@ -1772,7 +1802,16 @@ async fn v6_get(
     State(st): State<V6State>,
     Path(key): Path<String>,
     headers: axum::http::HeaderMap,
-) -> impl IntoResponse {
+) -> Response {
+    v6_get_as(st, key, AuthIdentity::from_headers(&headers), None).await
+}
+
+async fn v6_get_as(
+    st: V6State,
+    key: String,
+    identity: AuthIdentity,
+    max_bytes: Option<u64>,
+) -> Response {
     let _foreground = st.maintenance.foreground();
     if !st.meta.is_leader().await {
         return StatusCode::TEMPORARY_REDIRECT.into_response();
@@ -1781,9 +1820,16 @@ async fn v6_get(
         return StatusCode::NOT_FOUND.into_response();
     };
     if let Some(fs) = &m.fs {
-        if !AuthIdentity::from_headers(&headers).allows(&fs.acl, "read_data") {
+        if !identity.allows(&fs.acl, "read_data") {
             return StatusCode::FORBIDDEN.into_response();
         }
+    }
+    if max_bytes.is_some_and(|maximum| m.bytes > maximum) {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "object exceeds console download limit; use the native client",
+        )
+            .into_response();
     }
     match get_object_version(&st.data, &m).await {
         Ok(bytes) => (StatusCode::OK, bytes).into_response(),
@@ -1819,17 +1865,30 @@ async fn v6_delete(
     State(st): State<V6State>,
     Path(key): Path<String>,
     headers: axum::http::HeaderMap,
-) -> impl IntoResponse {
+) -> Response {
+    v6_delete_as(st, key, AuthIdentity::from_headers(&headers), false).await
+}
+
+async fn v6_delete_as(st: V6State, key: String, identity: AuthIdentity, console: bool) -> Response {
     let _foreground = st.maintenance.foreground();
     if !st.meta.is_leader().await {
         return StatusCode::TEMPORARY_REDIRECT.into_response();
     }
     if let Some(m) = st.meta.store.get(&key).await {
         if let Some(fs) = &m.fs {
-            if !AuthIdentity::from_headers(&headers).allows(&fs.acl, "delete") {
+            if console && fs.object_type != FsObjectType::File {
+                return (
+                    StatusCode::CONFLICT,
+                    "cannot delete a directory from the object console",
+                )
+                    .into_response();
+            }
+            if !identity.allows(&fs.acl, "delete") {
                 return StatusCode::FORBIDDEN.into_response();
             }
         }
+    } else if console {
+        return StatusCode::NOT_FOUND.into_response();
     }
     let v = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3592,6 +3651,206 @@ async fn ui_disk_tune(
     }
 }
 
+// Console account authentication is distinct from the native gateway header contract.
+// Only a trusted, explicit daemon configuration can assert Unix identity for this account.
+fn console_object_identity(
+    console: &WebConsoleConfig,
+    account: &webui::ConsoleIdentity,
+) -> (AuthIdentity, ObjectAcl) {
+    let principal = format!("console:{}", account.username);
+    let group_principal = format!("console-group:{}", account.username);
+    let mut principals = BTreeSet::from([
+        "EVERYONE@".to_string(),
+        principal.clone(),
+        group_principal.clone(),
+    ]);
+    let (owner, group) =
+        if let Some(identity) = console.object_unix_identities.get(&account.username) {
+            let uid = format!("unix:{}", identity.uid);
+            principals.insert(uid.clone());
+            for gid in &identity.gids {
+                principals.insert(format!("unix-group:{gid}"));
+            }
+            let group = identity
+                .gids
+                .first()
+                .map(|gid| format!("unix-group:{gid}"))
+                .unwrap_or(group_principal);
+            (uid, group)
+        } else {
+            (principal, group_principal)
+        };
+    (
+        AuthIdentity { principals },
+        acl_for_principals(owner, group),
+    )
+}
+
+const CONSOLE_OBJECT_LIMIT: usize = 16 * 1024 * 1024;
+
+fn valid_console_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 4096
+        && !key.chars().any(char::is_control)
+        && !matches!(key, "." | ".." | "/")
+}
+
+async fn console_leader_response(st: &V6State, response: Response) -> Response {
+    if response.status() != StatusCode::TEMPORARY_REDIRECT {
+        return response;
+    }
+    let leader = st.meta.status().await.leader;
+    match leader {
+        Some(leader) => (
+            StatusCode::CONFLICT,
+            format!("Open the current Raft leader's console ({leader}) and retry."),
+        )
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "No Raft leader elected. Check metadata quorum and retry.",
+        )
+            .into_response(),
+    }
+}
+
+async fn ui_object_data_put(
+    State(st): State<V6State>,
+    Path(key): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(account) = console_auth(&st, &headers, true) else {
+        return webui::unauthorized();
+    };
+    if !st.web_console.enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !valid_console_key(&key) {
+        return (StatusCode::BAD_REQUEST, "invalid object key").into_response();
+    }
+    if body.len() > CONSOLE_OBJECT_LIMIT {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let (identity, acl) = console_object_identity(&st.web_console, &account);
+    // Do not propagate client-supplied privilege, retention override, governance bypass,
+    // or identity headers. Inherit the configured bucket WORM policy.
+    let mut response = console_leader_response(
+        &st,
+        v6_put_as(
+            st.clone(),
+            key,
+            axum::http::HeaderMap::new(),
+            body,
+            identity,
+            acl,
+            true,
+        )
+        .await,
+    )
+    .await;
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn ui_object_data_get(
+    State(st): State<V6State>,
+    Path(key): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let Some(account) = console_auth(&st, &headers, false) else {
+        return webui::unauthorized();
+    };
+    if !st.web_console.enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !valid_console_key(&key) {
+        return (StatusCode::BAD_REQUEST, "invalid object key").into_response();
+    }
+    let (identity, _) = console_object_identity(&st.web_console, &account);
+    let mut response = console_leader_response(
+        &st,
+        v6_get_as(st.clone(), key, identity, Some(CONSOLE_OBJECT_LIMIT as u64)).await,
+    )
+    .await;
+    if response.status().is_success() {
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/octet-stream"),
+        );
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_DISPOSITION,
+            axum::http::HeaderValue::from_static("attachment"),
+        );
+        response.headers_mut().insert(
+            axum::http::header::X_CONTENT_TYPE_OPTIONS,
+            axum::http::HeaderValue::from_static("nosniff"),
+        );
+    }
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn ui_object_data_delete(
+    State(st): State<V6State>,
+    Path(key): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let Some(account) = console_auth(&st, &headers, true) else {
+        return webui::unauthorized();
+    };
+    if !st.web_console.enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !valid_console_key(&key) {
+        return (StatusCode::BAD_REQUEST, "invalid object key").into_response();
+    }
+    let (identity, _) = console_object_identity(&st.web_console, &account);
+    // Native DELETE creates a logical marker, not a version purge; WORM-protected
+    // historical versions, legal holds and their physical data remain intact.
+    console_leader_response(&st, v6_delete_as(st.clone(), key, identity, true).await).await
+}
+
+#[cfg(test)]
+mod console_object_tests {
+    use super::*;
+
+    #[test]
+    fn console_principals_require_explicit_native_binding() {
+        let mut cfg = WebConsoleConfig::default();
+        let account = webui::ConsoleIdentity {
+            username: "admin".into(),
+        };
+        let (identity, acl) = console_object_identity(&cfg, &account);
+        assert_eq!(acl.owner, "console:admin");
+        assert!(identity.allows(&acl, "write_data"));
+        let native_acl = acl_for_principals("unix:1000".into(), "unix-group:1000".into());
+        assert!(!identity.allows(&native_acl, "delete"));
+        assert!(identity.allows(&native_acl, "read_data"));
+        cfg.object_unix_identities.insert(
+            "admin".into(),
+            webui::ConsoleUnixIdentity {
+                uid: 1000,
+                gids: vec![1000],
+            },
+        );
+        let (mapped, created) = console_object_identity(&cfg, &account);
+        assert_eq!(created.owner, "unix:1000");
+        assert!(mapped.allows(&native_acl, "delete"));
+        let viewer = webui::ConsoleIdentity {
+            username: "viewer".into(),
+        };
+        let (other, _) = console_object_identity(&cfg, &viewer);
+        assert!(!other.allows(&native_acl, "delete"));
+    }
+}
+
 #[derive(Deserialize)]
 struct PrefixQuery {
     #[serde(default)]
@@ -3603,14 +3862,22 @@ async fn ui_objects(
     headers: axum::http::HeaderMap,
     Query(q): Query<PrefixQuery>,
 ) -> Response {
-    if console_auth(&st, &headers, false).is_none() {
+    let Some(account) = console_auth(&st, &headers, false) else {
         return webui::unauthorized();
+    };
+    if !st.web_console.enabled {
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let (identity, _) = console_object_identity(&st.web_console, &account);
     let ms = st.meta.store.state().await;
     let mut rows = ms
         .manifests
         .values()
         .filter(|m| m.key.starts_with(&q.prefix))
+        .filter(|m| {
+            m.fs.as_ref()
+                .is_none_or(|fs| identity.allows(&fs.acl, "read_attributes"))
+        })
         .filter(|m| {
             st.security.check(
                 &m.key,
@@ -3642,13 +3909,23 @@ async fn ui_object(
     headers: axum::http::HeaderMap,
     Path(key): Path<String>,
 ) -> Response {
-    if console_auth(&st, &headers, false).is_none() {
+    let Some(account) = console_auth(&st, &headers, false) else {
         return webui::unauthorized();
+    };
+    if !st.web_console.enabled {
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let (identity, _) = console_object_identity(&st.web_console, &account);
     let ms = st.meta.store.state().await;
     let Some(m) = ms.manifests.get(&key).cloned() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if m.fs
+        .as_ref()
+        .is_some_and(|fs| !identity.allows(&fs.acl, "read_attributes"))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let hs = st.health.snapshot().await;
     let positions: BTreeMap<_, _> = m
         .fragments
@@ -3836,14 +4113,40 @@ async fn ui_bucket_put(
     let Some(who) = console_auth(&st, &headers, true) else {
         return webui::unauthorized();
     };
+    if !st.web_console.enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if !st.meta.is_leader().await {
-        return StatusCode::TEMPORARY_REDIRECT.into_response();
+        return console_leader_response(&st, StatusCode::TEMPORARY_REDIRECT.into_response()).await;
     }
     bucket.name = bucket.name.trim_matches('/').to_string();
     if bucket.name.is_empty() || bucket.name.contains('/') {
         return (
             StatusCode::BAD_REQUEST,
             "bucket name must be one path segment",
+        )
+            .into_response();
+    }
+    if matches!(
+        bucket.default_worm.mode,
+        RetentionMode::Governance | RetentionMode::Compliance
+    ) && bucket
+        .default_worm
+        .retain_until_unix_ms
+        .is_none_or(|until| until <= now_ms())
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "retention requires a future deadline",
+        )
+            .into_response();
+    }
+    if matches!(bucket.default_worm.mode, RetentionMode::None)
+        && bucket.default_worm.retain_until_unix_ms.is_some()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "retention mode none cannot have a deadline",
         )
             .into_response();
     }
@@ -4159,6 +4462,13 @@ async fn main() -> Result<()> {
                 .route("/ui/api/disk/:disk/tune", axum::routing::post(ui_disk_tune))
                 .route("/ui/api/objects", get(ui_objects))
                 .route("/ui/api/object/*key", get(ui_object))
+                .route(
+                    "/ui/api/object-data/*key",
+                    get(ui_object_data_get)
+                        .put(ui_object_data_put)
+                        .delete(ui_object_data_delete)
+                        .layer(axum::extract::DefaultBodyLimit::max(CONSOLE_OBJECT_LIMIT)),
+                )
                 .route("/ui/api/logs", get(ui_logs))
                 .route("/ui/api/buckets", get(ui_buckets).post(ui_bucket_put))
                 .route("/internal/v1/ui/node", get(internal_ui_node))
