@@ -4,24 +4,24 @@
 
 Run a complete, real Kagi cluster on a single workstation, without VMs,
 physical disks, root-level mounts, GPUs, or cloud resources. The default is
-six containers configured to use CPU execution (the shared image is built with
+seven containers configured to use CPU execution (the shared image is built with
 all Cargo features by default), six directory-backed disks each, a validated
-RS(2,4) planner policy, and six Raft voters. Each simulated disk advertises 4 MiB and allocates no disk image;
+RS(2,4) planner policy, and seven Raft voters. Each simulated disk advertises 4 MiB and allocates no disk image;
 the directories grow only with actual writes. This is not a filesystem quota.
 
 ## Prerequisites
 
-- Python 3.9+ and either local Docker Engine (28+ recommended) / Docker
+- Python 3.9+, curl with AWS SigV4 support (`curl --help all` lists `--aws-sigv4`), and either local Docker Engine (28+ recommended) / Docker
   Desktop with Compose v2, or native local Podman 4.9+ on Linux (rootless
   supported with cgroup v2, subordinate UID/GID mappings, and bridge DNS).
 - Internet access for the first image build (Rust dependencies, signed Debian and
   Intel package repositories, and pinned AOCL-LibMem source). The default full
   `linux/amd64` image builds CUDA, HIP and OpenCL code even on a CPU-only host;
   the SDKs require substantially more temporary build-cache space and time than
-  the portable profile. Six nodes share one image. Use `--build-profile portable`
+  the portable profile. Seven nodes share one image. Use `--build-profile portable`
   for the smaller CPU-only build (no GPU SDKs).
   Later runs reuse the selected engine's build cache. Use a host with adequate memory
-  for a Rust build and six small processes. Each running container is limited to
+  for a Rust build and seven small processes. Each running container is limited to
   one CPU, 512 MiB RAM and 128 processes (subject to daemon support).
 - A local engine, not a remote daemon. Docker user-namespaced installations
   may need compatible bind-mount UID mapping. Native rootless Podman uses
@@ -72,8 +72,11 @@ The default `run` builds the actual Kagi binaries from the checkout,
 runs the CPU planner on the bundled tiny topology, generates fresh cluster
 admission, at-rest, ML-DSA-87 and local TLS keys,
 creates isolated node data directories and a dedicated engine network,
-waits for stable Raft leadership and verifies a real object write, read
-(byte-for-byte), logical deletion and subsequent 404. It then removes the
+waits for two consecutive Raft snapshots with a common leader, term and voter membership,
+requires the bundled policy's modeled metadata failure budget to pass, and verifies
+metadata commit/apply index progress from a real object write, read (byte-for-byte),
+logical deletion and subsequent 404. It also checks authenticated S3 object I/O
+and unsigned-request rejection. It then removes the
 demo containers, network, image tag, key material and data automatically,
 including on ordinary failures and Ctrl-C/SIGTERM. The engine build cache
 is deliberately not pruned. No existing container project or disk is touched.
@@ -92,11 +95,51 @@ loopback HTTPS endpoint, the leader's web-console URL and the location of
 the randomly generated password for the **admin** user (administrator role on every node). The password is stored in the private demo state directory, not printed to logs. Existing viewer-only demos retain their original `demo` login; launch a fresh demo for the new administrator account. The private demo CA is printed as
 a path; use it with `curl --cacert` or a browser profile that trusts only that
 CA. The script does not change your system trust store. `smoke` performs
-another object round trip and delete. `down` is idempotent and removes only
+another object round trip and delete. `status` reports observed agreement from available voters, not a new committed operation. `down` is idempotent and removes only
 the marked demo project's data. The default state is
 `$XDG_STATE_HOME/kagi-demo` or `~/.local/state/kagi-demo`; choose another
 new path with `--state-dir PATH` (before the action) for concurrent demos.
 If power loss or SIGKILL interrupts the script, rerun `down` for that path.
+
+## Quorum and interactive CLI
+
+The bundled topology has seven voting members, each in its own modeled site
+and rack, with two modeled network paths. Under the configured concurrent
+loss of one site, one rack and one host, at least four voters remain
+(the majority of seven). Losing one modeled network path doesn't remove a
+dual-path voter. The previous six-voter topology could leave three voters
+when four were required, even while a live leader existed. This is a logical
+failure-domain calculation, **not** physical fault tolerance on one machine.
+The disk/host/rack/site/network budget and RS(2,4) are otherwise unchanged;
+the 42 advertised 4 MiB disks are directory-backed, not preallocated images.
+
+The script prints executable native and signed S3 commands with the actual
+leader's loopback port and CA path after `up` or `status`. The S3 access and
+secret keys are randomly generated for this disposable cluster and stored
+together in the owner-only `s3-client.curl` config alongside the TLS settings.
+They are scoped to the `kagi-demo` bucket and Unix identity 1000:1000.
+After `up`, the bucket already exists. Substitute the S3 endpoint printed by
+`status`:
+
+```sh
+STATE=${XDG_STATE_HOME:-$HOME/.local/state}/kagi-demo
+S3=https://127.0.0.1:PORT
+FILE=$(mktemp)
+printf 'Hello Kagi\n' > "$FILE"
+curl --disable --config "$STATE/s3-client.curl" -T "$FILE" "$S3/kagi-demo/example"
+curl --disable --config "$STATE/s3-client.curl" "$S3/kagi-demo/example"
+curl --disable --config "$STATE/s3-client.curl" -X DELETE "$S3/kagi-demo/example"
+rm -- "$FILE"
+# To inspect keys locally (not in CI/shared terminal logs):
+cat "$STATE/s3-client.curl"
+```
+
+Native API examples are also printed; its Unix identity headers are trusted
+local ACL input, **not** authentication, whereas the S3 requests are
+cryptographically signed. Neither the generated console password nor the
+cluster join keys are S3 credentials. Refresh the leader via `status` after
+an election. Old demos without an S3 listener keep their original configuration;
+tear down and create fresh state to use this version.
 
 ## Deploy the planner's actual layout
 
@@ -142,7 +185,7 @@ does not automatically start Kagi.
 ## Safety and validation
 
 Demo traffic is bound to randomly assigned **127.0.0.1** ports on the container
-host. The six nodes communicate on a project-scoped bridge; it is not an
+host. The nodes communicate on a project-scoped bridge; it is not an
 air gap. Do not use an untrusted or shared host or open these listeners to
 the LAN. The runtime's native user identity headers are not an external
 authentication boundary. The certificates are classically signed; hybrid

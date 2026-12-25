@@ -787,6 +787,20 @@ pub struct RaftNode {
     persistence_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// Derive a reproducible per-node, per-term election delay across the full
+/// configured interval. A single hash byte previously collapsed any larger
+/// interval into 256 ms, causing colliding elections on local clusters.
+fn election_timeout_ms(node_id: &str, term: u64, min_ms: u64, max_ms: u64) -> u64 {
+    let span = max_ms.saturating_sub(min_ms).max(1);
+    let digest = blake3::hash(format!("{node_id}:{term}").as_bytes());
+    let jitter = u64::from_le_bytes(
+        digest.as_bytes()[..8]
+            .try_into()
+            .expect("eight digest bytes"),
+    );
+    min_ms.saturating_add(jitter % span)
+}
+
 // Raft election, replication, barriers, and joint consensus
 impl RaftNode {
     pub async fn open(
@@ -967,7 +981,7 @@ impl RaftNode {
                         term: p.current_term,
                         success: false,
                         match_index: p.log.last().map(|e| e.index).unwrap_or(0),
-                    })
+                    });
                 }
             }
         }
@@ -1005,6 +1019,11 @@ impl RaftNode {
             self.client
                 .post(url)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
+                // A stalled peer must not defer an election or a commit indefinitely.
+                // Bound each request relative to the configured election minimum.
+                .timeout(std::time::Duration::from_millis(
+                    (self.election_min_ms / 3).clamp(100, 10_000),
+                ))
                 .body(body),
             auth,
         )
@@ -1181,55 +1200,64 @@ impl RaftNode {
             return;
         }
         let p = self.persistent.read().await.clone();
-        for peer in self.peers.read().await.clone().iter() {
-            let last = p.log.last().map(|e| e.index).unwrap_or(0);
-            let lt = p.log.last().map(|e| e.term).unwrap_or(0);
-            let req = AppendRequest {
-                term: p.current_term,
-                leader_id: self.node_id.clone(),
-                prev_log_index: last,
-                prev_log_term: lt,
-                entries: vec![],
-                leader_commit: p.commit_index,
-            };
-            let u = format!(
-                "{}/internal/v1/raft/append",
-                peer.endpoint.trim_end_matches('/')
-            );
-            if let Ok(r) = self
-                .post_json(u.clone(), "/internal/v1/raft/append", &req)
-                .await
-            {
-                if let Ok(ar) = r.json::<AppendResponse>().await {
-                    if ar.term > p.current_term {
-                        let _ = self.step_down(ar.term, None).await;
-                        return;
-                    }
-                    if !ar.success {
-                        let from = ar.match_index;
-                        let prev_term = if from == 0 {
-                            0
-                        } else {
-                            p.log
-                                .iter()
-                                .find(|e| e.index == from)
-                                .map(|e| e.term)
-                                .unwrap_or(0)
-                        };
-                        let entries = p.log.iter().filter(|e| e.index > from).cloned().collect();
-                        let catch = AppendRequest {
-                            term: p.current_term,
-                            leader_id: self.node_id.clone(),
-                            prev_log_index: from,
-                            prev_log_term: prev_term,
-                            entries,
-                            leader_commit: p.commit_index,
-                        };
-                        let _ = self
-                            .post_json(u.clone(), "/internal/v1/raft/append", &catch)
-                            .await;
-                    }
+        let peers = self.peers.read().await.clone();
+        let last = p.log.last().map(|e| e.index).unwrap_or(0);
+        let lt = p.log.last().map(|e| e.term).unwrap_or(0);
+        // Parallel fan-out prevents a slow or unreachable peer from withholding
+        // heartbeats from healthy voters for an entire election window.
+        let replies = futures_util::future::join_all(peers.iter().map(|peer| {
+            let p = &p;
+            async move {
+                let req = AppendRequest {
+                    term: p.current_term,
+                    leader_id: self.node_id.clone(),
+                    prev_log_index: last,
+                    prev_log_term: lt,
+                    entries: vec![],
+                    leader_commit: p.commit_index,
+                };
+                let u = format!(
+                    "{}/internal/v1/raft/append",
+                    peer.endpoint.trim_end_matches('/')
+                );
+                let response = self
+                    .post_json(u.clone(), "/internal/v1/raft/append", &req)
+                    .await
+                    .ok()?;
+                let ar = response.json::<AppendResponse>().await.ok()?;
+                if ar.term > p.current_term || ar.success {
+                    return Some(ar.term);
                 }
+                let from = ar.match_index;
+                let prev_term = if from == 0 {
+                    0
+                } else {
+                    p.log
+                        .iter()
+                        .find(|e| e.index == from)
+                        .map(|e| e.term)
+                        .unwrap_or(0)
+                };
+                let entries = p.log.iter().filter(|e| e.index > from).cloned().collect();
+                let catch = AppendRequest {
+                    term: p.current_term,
+                    leader_id: self.node_id.clone(),
+                    prev_log_index: from,
+                    prev_log_term: prev_term,
+                    entries,
+                    leader_commit: p.commit_index,
+                };
+                let response = self
+                    .post_json(u, "/internal/v1/raft/append", &catch)
+                    .await
+                    .ok()?;
+                response.json::<AppendResponse>().await.ok().map(|r| r.term)
+            }
+        }))
+        .await;
+        if let Some(term) = replies.into_iter().flatten().max() {
+            if term > p.current_term {
+                let _ = self.step_down(term, None).await;
             }
         }
     }
@@ -1369,27 +1397,29 @@ impl RaftNode {
     }
     pub async fn run(self) {
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(self.heartbeat_ms)).await;
+            // Followers poll their wider randomized timeout more frequently than
+            // leaders emit heartbeats, so distinct deadlines are not rounded into
+            // one common heartbeat tick.
+            let delay = if self.is_leader().await {
+                self.heartbeat_ms.max(1)
+            } else {
+                self.heartbeat_ms.clamp(1, 50)
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             if self.is_leader().await {
                 self.send_heartbeat().await;
                 continue;
             }
+            if !self.membership().await.voters.contains_key(&self.node_id) {
+                continue;
+            }
             let elapsed = now_ms().saturating_sub(*self.last_contact_ms.read().await) as u64;
-            let span = self
-                .election_max_ms
-                .saturating_sub(self.election_min_ms)
-                .max(1);
-            let timeout = self.election_min_ms
-                + (blake3::hash(
-                    format!(
-                        "{}:{}",
-                        self.node_id,
-                        self.persistent.read().await.current_term
-                    )
-                    .as_bytes(),
-                )
-                .as_bytes()[0] as u64
-                    % span);
+            let timeout = election_timeout_ms(
+                &self.node_id,
+                self.persistent.read().await.current_term,
+                self.election_min_ms,
+                self.election_max_ms,
+            );
             if elapsed < timeout {
                 continue;
             }
@@ -1408,14 +1438,16 @@ impl RaftNode {
             *self.last_contact_ms.write().await = now_ms();
             let mut votes = std::collections::BTreeSet::new();
             votes.insert(self.node_id.clone());
-            for peer in self.peers.read().await.clone().iter() {
+            let peers = self.peers.read().await.clone();
+            let this = &self;
+            let responses = futures_util::future::join_all(peers.iter().map(|peer| async move {
                 let r = VoteRequest {
                     term,
-                    candidate_id: self.node_id.clone(),
+                    candidate_id: this.node_id.clone(),
                     last_log_index: li,
                     last_log_term: lt,
                 };
-                if let Ok(x) = self
+                let response = this
                     .post_json(
                         format!(
                             "{}/internal/v1/raft/vote",
@@ -1425,15 +1457,21 @@ impl RaftNode {
                         &r,
                     )
                     .await
-                {
-                    if let Ok(v) = x.json::<VoteResponse>().await {
-                        if v.term > term {
+                    .ok()?;
+                response.json::<VoteResponse>().await.ok()
+            }))
+            .await;
+            for (peer, vote) in peers.iter().zip(responses.into_iter()) {
+                if let Some(v) = vote {
+                    if v.term > term {
+                        let current = self.persistent.read().await.current_term;
+                        if v.term > current {
                             let _ = self.step_down(v.term, None).await;
-                            break;
                         }
-                        if v.vote_granted {
-                            votes.insert(peer.id.clone());
-                        }
+                        break;
+                    }
+                    if v.vote_granted {
+                        votes.insert(peer.id.clone());
                     }
                 }
             }
@@ -1442,9 +1480,18 @@ impl RaftNode {
                 let nq = j.new.voters.keys().filter(|id| votes.contains(*id)).count();
                 oq >= j.old.quorum() && nq >= j.new.quorum()
             } else {
-                votes.len() >= self.quorum().await
+                let membership = self.membership().await;
+                membership
+                    .voters
+                    .keys()
+                    .filter(|id| votes.contains(*id))
+                    .count()
+                    >= membership.quorum()
             };
-            if election_ok && self.persistent.read().await.current_term == term {
+            if election_ok
+                && self.persistent.read().await.current_term == term
+                && *self.role.read().await == Role::Candidate
+            {
                 *self.role.write().await = Role::Leader;
                 *self.leader.write().await = Some(self.node_id.clone());
                 self.send_heartbeat().await
@@ -1458,6 +1505,22 @@ impl RaftNode {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[test]
+    fn election_jitter_uses_full_span_and_rotates_on_retry() {
+        let values: Vec<_> = (1..=128)
+            .map(|term| election_timeout_ms("demo-host-1", term, 3_000, 9_000))
+            .collect();
+        assert!(values.iter().all(|value| (3_000..9_000).contains(value)));
+        assert!(values.iter().any(|value| *value > 8_000));
+        assert!(values.iter().any(|value| *value < 4_000));
+        assert!(values.windows(2).any(|pair| pair[0] != pair[1]));
+        assert_eq!(
+            values[0],
+            election_timeout_ms("demo-host-1", 1, 3_000, 9_000)
+        );
+        assert_eq!(election_timeout_ms("node", 1, 100, 100), 100);
+    }
 
     #[tokio::test]
     async fn repair_refreshes_pinned_versions_without_resurrecting_a_head() {

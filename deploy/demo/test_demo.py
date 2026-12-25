@@ -28,7 +28,7 @@ class DemoTest(unittest.TestCase):
     def test_default_topology(self):
         c = demo.make_config("node1", "demo", "key", "hash", "meta")
         hosts = c["cluster"]["hosts"]
-        self.assertEqual(len(hosts), 6)
+        self.assertEqual(len(hosts), 6)  # Explicit legacy --unplanned topology.
         self.assertTrue(all(len(h["disks"]) == 6 for h in hosts))
         self.assertTrue(all(d["storage_kind"] == "directory" and d["capacity_bytes"] == 4194304
                             for h in hosts for d in h["disks"]))
@@ -141,6 +141,7 @@ class DemoTest(unittest.TestCase):
                 args = call.args
                 self.assertEqual(args[:3], ("podman", "--remote=false", "run"))
                 self.assertIn("127.0.0.1::7400/tcp", args)
+                self.assertIn("127.0.0.1::7401/tcp", args)
                 self.assertIn("--userns=keep-id", args)
                 self.assertIn(node, args)
                 self.assertIn(f"{demo.LABEL}={example.project}", args)
@@ -198,11 +199,68 @@ class DemoTest(unittest.TestCase):
         state = Path("/tmp/kagi-demo-test")
         config = demo.compose_config(state, "kagi-demo-0123456789abcdef")
         for node, service in config["services"].items():
-            self.assertEqual(service["ports"][0]["host_ip"], "127.0.0.1")
+            self.assertEqual(len(service["ports"]), 2)
+            self.assertTrue(all(port["host_ip"] == "127.0.0.1" for port in service["ports"]))
             self.assertEqual(service["volumes"][0]["source"], str(state / node))
             self.assertEqual(service["cap_drop"], ["ALL"])
             self.assertNotIn("privileged", service)
             self.assertEqual(service["pull_policy"], "never")
+
+
+    def test_bundled_failure_budget_retains_majority(self):
+        bundled = json.loads((ROOT / "deploy/demo/topology.json").read_text())
+        layout = bundled["topology"]
+        hosts = layout["hosts"]
+        self.assertEqual(len(hosts), 7)
+        self.assertEqual(len(layout["disks"]), 42)
+        self.assertEqual(len({h["site"] for h in hosts}), 7)
+        self.assertEqual(len({h["rack"] for h in hosts}), 7)
+        self.assertTrue(all(len(h["networks"]) == 2 for h in hosts))
+        budget = bundled["policies"]["default"]["tolerate"]
+        remaining = len(hosts) - sum(budget[k] for k in ("sites", "racks", "hosts"))
+        self.assertGreaterEqual(remaining, len(hosts) // 2 + 1)
+        self.assertEqual(budget["networks"], 1)
+
+    def test_s3_credentials_private_and_scoped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            example = demo.Demo(state, 10)
+            access, secret = example.create_s3_credentials()
+            path = state / "s3-client.curl"
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertIn(access + ":" + secret, path.read_text())
+            self.assertIn("aws:amz:us-east-1:s3", path.read_text())
+            c = demo.make_config("node1", "demo", "join", "hash", "meta", s3_credentials=(access, secret))
+            credential = c["s3"]["credentials"][access]
+            self.assertEqual(credential["secret_key"], secret)
+            self.assertEqual(credential["buckets"], ["kagi-demo"])
+            self.assertEqual(credential["uid"], 1000)
+            self.assertNotEqual(secret, "join")
+
+    def test_ready_requires_stable_metadata_budget(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10,
+                            topology=ROOT / "deploy/demo/topology.json")
+        nodes = sorted(h["id"] for h in example.hosts.values())
+        endpoints = {node: f"https://127.0.0.1:{12340+i}" for i, node in enumerate(nodes)}
+        def status(url, path, timeout):
+            node = next(n for n, endpoint in endpoints.items() if endpoint == url)
+            return json.dumps({"node_id": node, "role": "leader" if node == nodes[0] else "follower",
+                               "leader": nodes[0], "term": 4, "quorum": len(nodes)//2+1,
+                               "commit_index": 2, "joint": False, "voters": nodes,
+                               "protection": {"metadata_budget_validated": True}}).encode()
+        with patch.object(example, "endpoints", return_value=endpoints), \
+             patch.object(example, "request", side_effect=status) as requests, \
+             patch.object(demo.time, "sleep"):
+            self.assertEqual(example.ready(), (nodes[0], endpoints))
+            self.assertEqual(requests.call_count, 2 * len(nodes))
+        def unsafe(url, path, timeout):
+            value = json.loads(status(url, path, timeout))
+            value["protection"]["metadata_budget_validated"] = False
+            return json.dumps(value).encode()
+        with patch.object(example, "endpoints", return_value=endpoints), \
+             patch.object(example, "request", side_effect=unsafe), patch.object(demo.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "modeled metadata failure budget"):
+                example.ready()
 
     def test_cleanup_only_unique_project(self):
         with tempfile.TemporaryDirectory() as temporary:
