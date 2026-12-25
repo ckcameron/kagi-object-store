@@ -494,6 +494,7 @@ The fileguard-derived security workspace and third-party dependencies retain the
 ```sh
 python3 scripts/kagi-demo                # full release, start, test, tear down
 python3 scripts/kagi-demo --build-profile portable  # smaller CPU-only build
+python3 scripts/kagi-demo --engine podman # use native local Podman on Linux
 python3 scripts/kagi-demo up             # keep six-node demo running for inspection
 python3 scripts/kagi-demo down           # remove only the demo's resources
 ```

@@ -41,6 +41,33 @@ def output(*args):
     return command(*args, capture=True).stdout.strip()
 
 
+def docker_endpoint():
+    # DOCKER_CONTEXT takes precedence over DOCKER_HOST, as in the Docker CLI.
+    endpoint = os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None
+    return endpoint or output("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+
+
+def choose_engine(requested):
+    if requested != "auto":
+        return requested
+    if shutil.which("docker"):
+        # podman-docker may be a symlink or wrapper rather than a Docker CLI.
+        if "podman" in output("docker", "--version").lower():
+            return "podman"
+        endpoint = docker_endpoint()
+        if not endpoint.startswith("unix://"):
+            raise RuntimeError("A local Docker daemon is required; refusing a remote Docker context.")
+        if "/podman/" in endpoint or endpoint.endswith("/podman.sock"):
+            return "podman"
+        server = output("docker", "version", "--format", "{{json .Server}}")
+        if "podman" in server.lower():
+            return "podman"
+        return "docker"
+    if shutil.which("podman"):
+        return "podman"
+    raise RuntimeError("Install Docker Engine with Compose v2 or local Podman.")
+
+
 def write_json(path, value):
     # Atomic replacement keeps the ownership marker recoverable after interruption.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
@@ -156,7 +183,7 @@ def compose_config(state, project, nodes=NODES):
 
 
 class Demo:
-    def __init__(self, state, timeout, plan_path=None, policy="default", topology=None, build_profile="full"):
+    def __init__(self, state, timeout, plan_path=None, policy="default", topology=None, build_profile="full", engine="docker"):
         self.state = state
         self.timeout = timeout
         self.project = None
@@ -164,6 +191,8 @@ class Demo:
         self.policy = policy
         self.topology = topology
         self.build_profile = build_profile
+        self.engine = engine
+        self.rootless = False
         self.plan = None
         self.hosts = default_hosts()
 
@@ -180,6 +209,10 @@ class Demo:
         if self.state.stat().st_uid != os.getuid():
             raise RuntimeError("Demo directory belongs to a different user")
         self.project = project
+        engine = info.get("engine", "docker")  # original version-1 Docker markers
+        if engine not in ("docker", "podman"):
+            raise RuntimeError("Invalid engine in demo ownership marker")
+        self.engine = engine
         layout = self.state / "layout.json"
         if layout.is_symlink():
             raise RuntimeError("Refusing a symlinked demo layout")
@@ -188,30 +221,90 @@ class Demo:
             self.hosts = planned_hosts(self.plan)
         return self
 
+    @property
+    def cli(self):
+        # Never use Podman's Docker API socket or a remote Podman connection.
+        return ("podman", "--remote=false") if self.engine == "podman" else ("docker",)
+
+    @property
+    def image(self):
+        return f"localhost/{self.project}" if self.engine == "podman" else self.project
+
+    @property
+    def network(self):
+        return f"{self.project}-demo"
+
+    def check_engine(self):
+        if self.engine == "docker":
+            if not docker_endpoint().startswith("unix://"):
+                raise RuntimeError("A local Docker daemon is required; refusing a remote Docker context.")
+            command("docker", "compose", "version")
+            command("docker", "info", capture=True)
+        else:
+            if not shutil.which("podman"):
+                raise RuntimeError("Local Podman CLI is required; install Podman or use --engine docker.")
+            if sys.platform != "linux":
+                raise RuntimeError("Native Podman demo requires local Linux, not a remote Podman machine.")
+            self.rootless = json.loads(output(*self.cli, "info", "--format", "{{json .Host.Security.Rootless}}"))
+            if not isinstance(self.rootless, bool):
+                raise RuntimeError("Cannot determine Podman rootless mode")
+        print(f"Using local {self.engine} engine"
+              + (" (rootless)" if self.rootless else "") + ".", flush=True)
+
     def compose(self, *args, capture=False, check=True):
         return command("docker", "compose", "--project-name", self.project,
                        "--file", str(self.state / "compose.json"), *args,
                        capture=capture, check=check)
 
+    def user_args(self):
+        # Rootless Podman otherwise maps a nonzero container UID to a subordinate
+        # host UID that cannot write the invoking user's mode-0700 directories.
+        return (["--userns=keep-id"] if self.rootless else []) + [
+            "--user", f"{os.getuid()}:{os.getgid()}"]
+
+    def security_args(self):
+        return ["--cap-drop", "ALL", "--security-opt",
+                "no-new-privileges" if self.engine == "podman" else "no-new-privileges:true"]
+
+    def bind_args(self, directory):
+        relabel = ",relabel=private" if self.engine == "podman" else ""
+        return ["--mount", f"type=bind,source={directory},target=/demo{relabel}"]
+
     def init_container(self, entrypoint, *args, mount=None, capture=False):
         return command(
-            "docker", "run", "--rm", "--pull", "never", "--name", f"{self.project}-init",
+            *self.cli, "run", "--rm", "--pull", "never", "--name", f"{self.project}-init",
             "--label", f"{LABEL}={self.project}", "--network", "none",
-            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges:true",
-            "--mount", f"type=bind,source={mount or self.state},target=/demo",
-            "--entrypoint", entrypoint, self.project, *args, capture=capture,
+            *self.user_args(), *self.security_args(),
+            *self.bind_args(mount or self.state),
+            "--entrypoint", entrypoint, self.image, *args, capture=capture,
         )
+
+    def start_nodes(self):
+        if self.engine == "docker":
+            self.compose("up", "--detach", "--no-build")
+            return
+        command(*self.cli, "network", "create", "--driver", "bridge",
+                "--label", f"{LABEL}={self.project}", self.network)
+        for node in self.hosts:
+            command(*self.cli, "run", "--detach", "--pull", "never",
+                    "--name", f"{self.project}-{node}", "--label", f"{LABEL}={self.project}",
+                    "--network", self.network, "--network-alias", node,
+                    "--publish", "127.0.0.1::7400/tcp", *self.user_args(),
+                    *self.bind_args(self.state / node), "--init",
+                    *self.security_args(),
+                    "--memory", "512m", "--cpus", "1", "--pids-limit", "128",
+                    "--env", "TOKIO_WORKER_THREADS=2", "--env", "RAYON_NUM_THREADS=2",
+                    self.image, "--config", "/demo/node.yaml", "serve")
 
     def up(self):
         # Exclusive creation is essential: never adopt or erase an existing directory.
         self.state.mkdir(mode=0o700, parents=False, exist_ok=False)
         self.project = PREFIX + uuid.uuid4().hex[:16]
-        write_json(self.state / MARKER, {"version": 1, "project": self.project})
+        write_json(self.state / MARKER, {"version": 1, "project": self.project, "engine": self.engine})
         print("Building Kagi from the current checkout (first build may take several minutes).", flush=True)
-        command("docker", "build", "-f", str(ROOT / "deploy/demo/Dockerfile"),
+        command(*self.cli, "build", *(["--layers"] if self.engine == "podman" else []), "-f", str(ROOT / "deploy/demo/Dockerfile"),
                 "--build-arg", f"KAGI_BUILD_PROFILE={self.build_profile}",
-                "--tag", self.project, str(ROOT))
+                "--tag", self.image, str(ROOT))
         if self.topology is not None:
             print("Running the Kagi planner (quick30 confidence preset)...", flush=True)
             shutil.copyfile(self.topology, self.state / "topology.yaml")
@@ -232,7 +325,8 @@ class Demo:
             self.hosts = planned_hosts(self.plan)
             write_json(self.state / "layout.json", self.plan)
             print(f"Validated planner policy {self.policy!r}; {len(self.hosts)} hosts.", flush=True)
-        write_json(self.state / "compose.json", compose_config(self.state, self.project, self.hosts))
+        if self.engine == "docker":
+            write_json(self.state / "compose.json", compose_config(self.state, self.project, self.hosts))
         self.init_container("/bin/sh", "/usr/local/bin/kagi-demo-bootstrap", *self.hosts)
         join = read_text(self.state / "join.b64")
         join_hash = read_text(self.state / "join.hash")
@@ -250,7 +344,7 @@ class Demo:
         for file in ("join.b64", "join.hash", "metadata.b64"):
             (self.state / file).unlink()
         print(f"Starting {len(self.hosts)} Kagi nodes on a dedicated bridge...", flush=True)
-        self.compose("up", "--detach", "--no-build")
+        self.start_nodes()
         leader, endpoints = self.ready()
         print(f"Raft ready: {len(self.hosts)} voters, leader {leader}.", flush=True)
         return leader, endpoints
@@ -258,7 +352,10 @@ class Demo:
     def endpoints(self):
         result = {}
         for node, host in self.hosts.items():
-            address = self.compose("port", node, "7400", capture=True).stdout.strip()
+            if self.engine == "podman":
+                address = output(*self.cli, "port", f"{self.project}-{node}", "7400/tcp")
+            else:
+                address = self.compose("port", node, "7400", capture=True).stdout.strip()
             if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
                 raise RuntimeError(f"Unexpected published address for {node}: {address!r}")
             result[host["id"]] = "https://" + address
@@ -352,7 +449,11 @@ class Demo:
         print(f"Teardown: python3 scripts/kagi-demo --state-dir {shlex.quote(str(self.state))} down")
 
     def logs(self):
-        if (self.state / "compose.json").is_file():
+        if self.engine == "podman":
+            owned = output(*self.cli, "ps", "-aq", "--filter", f"label={LABEL}={self.project}")
+            for container in owned.splitlines():
+                command(*self.cli, "logs", "--tail", "30", container, check=False)
+        elif (self.state / "compose.json").is_file():
             self.compose("logs", "--no-color", "--tail", "30", check=False)
 
     def down(self):
@@ -361,20 +462,26 @@ class Demo:
             return
         self.load()
         # Use the unique marker-derived project, never a global Docker prune.
-        owned = output("docker", "ps", "-aq", "--filter", f"label={LABEL}={self.project}")
+        owned = output(*self.cli, "ps", "-aq", "--filter", f"label={LABEL}={self.project}")
         if owned:
-            command("docker", "rm", "-f", *owned.splitlines())
-        # Reconstruct the known project specification for cleanup, even after a
-        # partial startup. Compose's unique project label scopes the removal.
-        compose_path = self.state / "compose.json"
-        if compose_path.is_symlink():
-            raise RuntimeError("Refusing a symlinked Compose configuration")
-        write_json(compose_path, compose_config(self.state, self.project, self.hosts))
-        self.compose("down", "--volumes", "--remove-orphans", "--timeout", "10")
+            command(*self.cli, "rm", "-f", *owned.splitlines())
+        if self.engine == "docker":
+            # Reconstruct the known project specification for cleanup, even after
+            # partial startup. Compose's unique project label scopes removal.
+            compose_path = self.state / "compose.json"
+            if compose_path.is_symlink():
+                raise RuntimeError("Refusing a symlinked Compose configuration")
+            write_json(compose_path, compose_config(self.state, self.project, self.hosts))
+            self.compose("down", "--volumes", "--remove-orphans", "--timeout", "10")
+        else:
+            networks = output(*self.cli, "network", "ls", "--filter",
+                              f"label={LABEL}={self.project}", "--format", "{{.Name}}")
+            if self.network in networks.splitlines():
+                command(*self.cli, "network", "rm", self.network)
         # The image tag is unique to this demo; build cache is deliberately retained.
-        image = output("docker", "image", "ls", "--quiet", self.project)
+        image = output(*self.cli, "image", "ls", "--quiet", self.image)
         if image:
-            command("docker", "image", "rm", self.project)
+            command(*self.cli, "image", "rm", self.image)
         shutil.rmtree(self.state)
         print("Demo containers, network, image, data and temporary keys removed.", flush=True)
 
@@ -387,6 +494,8 @@ def main():
     source.add_argument("--plan", type=Path, help="Instantiate one policy from a kagi-config output YAML")
     source.add_argument("--topology", type=Path, help="Run kagi-config then instantiate its selected layout")
     source.add_argument("--unplanned", action="store_true", help="Skip the planner for a fast legacy-placement smoke test")
+    parser.add_argument("--engine", choices=("auto", "docker", "podman"), default="auto",
+                        help="Select a local engine; auto detects Docker or native Podman")
     parser.add_argument("--build-profile", choices=("full", "portable"), default="full",
                         help="Full optimized release (default), or small CPU-only demo")
     parser.add_argument("--policy", default="default", help="Selected policy in --plan")
@@ -412,13 +521,16 @@ def main():
     # The sibling advisory lock prevents two invocations from changing the same project.
     with (state.parent / f".{state.name}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        endpoint = (os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None)
-        endpoint = endpoint or output("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
-        if not endpoint.startswith("unix://"):
-            raise RuntimeError("A local Docker daemon is required; refusing a remote Docker context.")
-        command("docker", "compose", "version", capture=True)
-        command("docker", "info", capture=True)
         demo = Demo(state, args.timeout, args.plan, args.policy, args.topology, args.build_profile)
+        if args.action in ("down", "status", "smoke"):
+            demo.load()
+            if args.engine != "auto" and args.engine != demo.engine:
+                raise RuntimeError(f"Demo belongs to {demo.engine}; refusing engine switch.")
+        else:
+            if state.exists():
+                raise RuntimeError(f"Demo state already exists: {state}. Use status or down first.")
+            demo.engine = choose_engine(args.engine)
+        demo.check_engine()
         if args.action == "down":
             demo.down()
         elif args.action in ("status", "smoke"):
@@ -460,4 +572,7 @@ if __name__ == "__main__":
         main()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         print(f"Kagi demo: {error or 'interrupted'}", file=sys.stderr)
+        if isinstance(error, subprocess.CalledProcessError) and error.cmd[0] == "docker":
+            print("If using Docker's Podman compatibility socket, try --engine podman "
+                  "to bypass Docker API streaming errors. Check the actual engine logs.", file=sys.stderr)
         sys.exit(1)
