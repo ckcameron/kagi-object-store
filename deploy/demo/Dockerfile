@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
 # Full-feature optimized release by default; portable is the small CPU demo.
 ARG KAGI_BUILD_PROFILE=full
-FROM rust:1-trixie AS build
+FROM docker.io/library/rust:1-trixie AS build
 ARG KAGI_BUILD_PROFILE
 ARG KAGI_HIP_ARCH=gfx900,gfx906,gfx908,gfx90a,gfx1030,gfx1100,gfx1103
 ARG KAGI_CUDA_ARCH=75,80,86,89,90
@@ -18,7 +18,7 @@ COPY native ./native
 COPY security/kagi-guard-common/src/types.rs ./security/kagi-guard-common/src/types.rs
 RUN KAGI_HIP_ARCH="$KAGI_HIP_ARCH" KAGI_CUDA_ARCH="$KAGI_CUDA_ARCH" sh /tmp/kagi-build/build-release.sh "$KAGI_BUILD_PROFILE" --bin kagi-cluster-host --bin kagi-config
 
-FROM debian:trixie-slim
+FROM docker.io/library/debian:trixie-slim
 ARG KAGI_BUILD_PROFILE
 ARG KAGI_OPENCL_ICD=mesa
 COPY deploy/container/install-deps.sh deploy/container/check-runtime.sh /tmp/kagi-build/

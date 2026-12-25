@@ -11,19 +11,21 @@ the directories grow only with actual writes. This is not a filesystem quota.
 
 ## Prerequisites
 
-- Linux or macOS with a local, running Docker Engine (28+ recommended) or
-  Docker Desktop with Compose v2, and Python 3.9+.
+- Python 3.9+ and either local Docker Engine (28+ recommended) / Docker
+  Desktop with Compose v2, or native local Podman 4.9+ on Linux (rootless
+  supported with cgroup v2, subordinate UID/GID mappings, and bridge DNS).
 - Internet access for the first image build (Rust dependencies, signed Debian and
   Intel package repositories, and pinned AOCL-LibMem source). The default full
   `linux/amd64` image builds CUDA, HIP and OpenCL code even on a CPU-only host;
   the SDKs require substantially more temporary build-cache space and time than
   the portable profile. Six nodes share one image. Use `--build-profile portable`
   for the smaller CPU-only build (no GPU SDKs).
-  Later runs reuse Docker's build cache. Use a host with adequate memory
+  Later runs reuse the selected engine's build cache. Use a host with adequate memory
   for a Rust build and six small processes. Each running container is limited to
   one CPU, 512 MiB RAM and 128 processes (subject to daemon support).
-- A local Docker context; not a remote daemon. Rootless/user-namespaced
-  Docker installations may need compatible bind-mount UID mapping.
+- A local engine, not a remote daemon. Docker user-namespaced installations
+  may need compatible bind-mount UID mapping. Native rootless Podman uses
+  keep-id mappings and private SELinux labels on the disposable directories.
 
 From the repository root:
 
@@ -31,7 +33,27 @@ From the repository root:
 python3 scripts/kagi-demo
 # Smaller reproducible demonstration without GPU SDKs:
 python3 scripts/kagi-demo --build-profile portable
+# Bypass Docker-to-Podman compatibility API/buildx entirely:
+python3 scripts/kagi-demo --engine podman
 ```
+
+Engine selection is automatic for a native Podman CLI, a Docker CLI pointed
+at a recognized local Podman socket, or a Docker-compatible server identifying
+itself as Podman. Explicit `--engine docker` and `--engine podman` overrides are
+available for new demos. The ownership marker records the engine so later
+status, smoke and down commands use the same engine. Existing markers without
+an engine remain Docker demos; remove those using their original engine before
+starting a new demo on the same path.
+
+An error such as `unable to upgrade to tcp, received 500` can obscure a
+container runtime or networking failure behind Docker's HTTP attach/build
+protocol. Native Podman uses Buildah and native run/network commands rather
+than Docker buildx, Compose or the Podman API service. If the error persists
+with native Podman, its stderr should expose the underlying runtime problem.
+For Docker talking to rootless Podman, inspect
+`journalctl --user -u podman.service -n 40 --no-pager`; use the system service
+journal for a rootful Podman socket, or the Docker daemon journal for Docker.
+Do not disable TLS, expose a TCP daemon socket or prune unrelated containers.
 
 Full builds package CUDA/HIP/OpenCL runtime libraries, Intel IPP/oneTBB,
 ISA-L and AMD AOCL-LibMem, and perform ELF dependency and startup checks in the
@@ -49,12 +71,12 @@ container libraries are accessible.
 The default `run` builds the actual Kagi binaries from the checkout,
 runs the CPU planner on the bundled tiny topology, generates fresh cluster
 admission, at-rest, ML-DSA-87 and local TLS keys,
-creates isolated node data directories and a dedicated Docker network,
+creates isolated node data directories and a dedicated engine network,
 waits for stable Raft leadership and verifies a real object write, read
 (byte-for-byte), logical deletion and subsequent 404. It then removes the
 demo containers, network, image tag, key material and data automatically,
-including on ordinary failures and Ctrl-C/SIGTERM. The Docker build cache
-is deliberately not pruned. No existing Docker project or disk is touched.
+including on ordinary failures and Ctrl-C/SIGTERM. The engine build cache
+is deliberately not pruned. No existing container project or disk is touched.
 
 For interactive demonstrations:
 
@@ -119,15 +141,16 @@ does not automatically start Kagi.
 
 ## Safety and validation
 
-Demo traffic is bound to randomly assigned **127.0.0.1** ports on the Docker
+Demo traffic is bound to randomly assigned **127.0.0.1** ports on the container
 host. The six nodes communicate on a project-scoped bridge; it is not an
 air gap. Do not use an untrusted or shared host or open these listeners to
 the LAN. The runtime's native user identity headers are not an external
 authentication boundary. The certificates are classically signed; hybrid
 TLS capability and application ML-DSA identities are not proof of
 end-to-end post-quantum security. Use synthetic data only. The launcher
-does not mount the Docker socket or any physical disk into a container.
+does not mount an engine socket or any physical disk into a container.
 
-The demo workflow in GitHub Actions exercises actual Compose startup,
-object I/O, planner-to-layout deployment, and cleanup. Local Python tests
-cover layout generation and cleanup safety without requiring Docker.
+The demo workflow in GitHub Actions exercises actual Docker Compose and
+native rootless Podman startup, object I/O, planner-to-layout deployment, and
+cleanup. Local Python tests cover layout generation, engine selection and
+cleanup safety without requiring either engine.

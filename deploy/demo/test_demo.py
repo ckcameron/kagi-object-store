@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
-"""Pure configuration and ownership tests; real Docker tests run in CI."""
+"""Pure configuration and ownership tests; real engine tests run in CI."""
 import importlib.machinery
 import importlib.util
 import json
@@ -43,6 +43,82 @@ class DemoTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "stop after build invocation"):
                         example.up()
                     self.assertIn(f"KAGI_BUILD_PROFILE={profile}", cmd.call_args.args)
+
+    def test_engine_selection(self):
+        with patch.object(demo.shutil, "which", return_value="/usr/bin/docker"), \
+             patch.object(demo, "output", return_value="podman version 5.4.2"):
+            self.assertEqual(demo.choose_engine("auto"), "podman")
+        with patch.object(demo.shutil, "which", return_value="/usr/bin/docker"), \
+             patch.object(demo, "docker_endpoint", return_value="unix:///run/user/1000/podman/podman.sock"), \
+             patch.object(demo, "output", return_value="Docker version 28.0"):
+            self.assertEqual(demo.choose_engine("auto"), "podman")
+        with patch.object(demo.shutil, "which", return_value="/usr/bin/docker"), \
+             patch.object(demo, "docker_endpoint", return_value="unix:///var/run/docker.sock"), \
+             patch.object(demo, "output", side_effect=["Docker version 28.0", '{"Platform":{"Name":"Docker Engine"}}']):
+            self.assertEqual(demo.choose_engine("auto"), "docker")
+        with patch.object(demo.shutil, "which", return_value="/usr/bin/docker"), \
+             patch.object(demo, "docker_endpoint", return_value="ssh://another-host"), \
+             patch.object(demo, "output", return_value="Docker version 28.0"):
+            with self.assertRaisesRegex(RuntimeError, "remote Docker"):
+                demo.choose_engine("auto")
+        with patch.object(demo.shutil, "which", side_effect=lambda name: "/usr/bin/podman" if name == "podman" else None):
+            self.assertEqual(demo.choose_engine("auto"), "podman")
+
+    def test_native_podman_build_and_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary) / "demo"
+            example = demo.Demo(state, 10, engine="podman")
+            with patch.object(demo, "command", side_effect=RuntimeError("stop after build")) as cmd:
+                with self.assertRaisesRegex(RuntimeError, "stop after build"):
+                    example.up()
+                self.assertEqual(cmd.call_args.args[:4], ("podman", "--remote=false", "build", "--layers"))
+                self.assertIn("KAGI_BUILD_PROFILE=full", cmd.call_args.args)
+                self.assertIn(f"localhost/{example.project}", cmd.call_args.args)
+            self.assertEqual(demo.Demo(state, 10).load().engine, "podman")
+
+    def test_native_podman_node_and_init_arguments(self):
+        state = Path("/tmp/kagi-demo-test")
+        example = demo.Demo(state, 10, engine="podman")
+        example.project = "kagi-demo-0123456789abcdef"
+        example.rootless = True
+        with patch.object(demo, "command") as cmd:
+            example.init_container("/bin/sh", "test")
+            args = cmd.call_args.args
+            self.assertEqual(args[:3], ("podman", "--remote=false", "run"))
+            self.assertIn("--userns=keep-id", args)
+            self.assertIn("none", args)
+            self.assertIn("type=bind,source=/tmp/kagi-demo-test,target=/demo,relabel=private", args)
+            cmd.reset_mock()
+            example.start_nodes()
+            self.assertEqual(len(cmd.call_args_list), 7)
+            self.assertIn(f"{demo.LABEL}={example.project}", cmd.call_args_list[0].args)
+            for node, call in zip(demo.NODES, cmd.call_args_list[1:]):
+                args = call.args
+                self.assertEqual(args[:3], ("podman", "--remote=false", "run"))
+                self.assertIn("127.0.0.1::7400/tcp", args)
+                self.assertIn("--userns=keep-id", args)
+                self.assertIn(node, args)
+                self.assertIn(f"{demo.LABEL}={example.project}", args)
+                self.assertIn("ALL", args)
+                self.assertIn("no-new-privileges", args)
+                self.assertNotIn("--privileged", args)
+
+    def test_native_podman_cleanup_only_marked_resources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary) / "demo"
+            state.mkdir()
+            project = "kagi-demo-0123456789abcdef"
+            demo.write_json(state / demo.MARKER, {"version": 1, "project": project, "engine": "podman"})
+            example = demo.Demo(state, 10)
+            with patch.object(demo, "output", side_effect=["owned1\nowned2", f"{project}-demo\nother", "image-id"]) as out, \
+                 patch.object(demo, "command") as cmd:
+                example.down()
+                self.assertEqual(cmd.call_args_list[0].args, ("podman", "--remote=false", "rm", "-f", "owned1", "owned2"))
+                self.assertEqual(cmd.call_args_list[1].args, ("podman", "--remote=false", "network", "rm", f"{project}-demo"))
+                self.assertEqual(cmd.call_args_list[2].args, ("podman", "--remote=false", "image", "rm", f"localhost/{project}"))
+                self.assertIn(f"label={demo.LABEL}={project}", out.call_args_list[0].args)
+                self.assertIn(f"label={demo.LABEL}={project}", out.call_args_list[1].args)
+            self.assertFalse(state.exists())
 
     def test_plan_keeps_ids_domains_and_geometry(self):
         plan = self.plan()

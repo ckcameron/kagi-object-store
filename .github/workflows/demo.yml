@@ -49,3 +49,33 @@ jobs:
         run: |
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-default" down
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" down
+
+  podman-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install local rootless Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman uidmap netavark aardvark-dns slirp4netns fuse-overlayfs catatonit
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+      - name: Verify engine selection and ownership tests
+        run: |
+          podman --remote=false info
+          python3 deploy/demo/test_demo.py
+      - name: Native rootless planner lifecycle
+        run: |
+          python3 scripts/kagi-demo --engine podman --state-dir "$RUNNER_TEMP/kagi-podman-demo" --build-profile portable up
+          # Subsequent commands recover the engine from the ownership marker.
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-podman-demo" status
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-podman-demo" smoke
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-podman-demo" down
+          test ! -e "$RUNNER_TEMP/kagi-podman-demo"
+      - name: Always clean up the Podman demo
+        if: always()
+        run: python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-podman-demo" down
