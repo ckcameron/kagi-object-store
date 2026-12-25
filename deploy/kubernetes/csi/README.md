@@ -37,8 +37,15 @@ tests require Go 1.25.0 or later, as declared in [`go.mod`](go.mod).
 
 ```sh
 docker build -f deploy/kubernetes/csi/Dockerfile -t ghcr.io/ckcameron/kagi-csi:dev .
+# Smaller development/CI image without CUDA/HIP/OpenCL toolchains:
+docker build --build-arg KAGI_BUILD_PROFILE=portable -f deploy/kubernetes/csi/Dockerfile -t kagi-csi:portable .
 # Push to a registry reachable by the cluster, or load the image into your local cluster.
 ```
+
+The default full image installs the same user-space acceleration libraries as the
+demo image. The CSI frontend itself performs network block I/O; this packaging
+is not a claim that CSI operations are GPU-accelerated. No GPU device or host
+kernel driver is installed by the Dockerfile.
 
 Edit [`deployment.yaml`](deployment.yaml) to use your image and set
 `KAGI_API_ENDPOINT` in both workloads to the trusted Kagi cluster-host API.

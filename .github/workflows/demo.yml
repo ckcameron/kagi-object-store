@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'deploy/demo/**'
+      - 'deploy/container/**'
+      - 'cuda/**'
+      - 'hip/**'
+      - 'native/**'
       - 'scripts/kagi-demo'
       - 'src/**'
       - 'Cargo.*'
@@ -31,11 +35,11 @@ jobs:
           bash -n deploy/demo/bootstrap.sh
       - name: Default one-command lifecycle
         run: |
-          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-default" --unplanned run
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-default" --build-profile portable --unplanned run
           test ! -e "$RUNNER_TEMP/kagi-demo-default"
       - name: Planner-to-cluster lifecycle
         run: |
-          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" --topology deploy/demo/topology.json up
+          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" --build-profile portable --topology deploy/demo/topology.json up
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" status
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" smoke
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" down

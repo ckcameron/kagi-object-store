@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
-# Reproducible CPU targeting without changing portable release defaults.
+# Optimized release builds; explicit feature flags select a narrower build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-target=${KAGI_CPU_TARGET:-portable}
+target=${KAGI_CPU_TARGET:-native}
 case "$target" in
   portable) flags='-C target-cpu=x86-64' ;;
   native) flags='-C target-cpu=native' ;;
@@ -22,4 +22,22 @@ fi
 # HIP kernels always use hipcc; CUDA kernels always use nvcc.
 export RUSTFLAGS="${RUSTFLAGS:-} $flags"
 printf 'Building CPU target %s; nonportable targets require matching deployment CPUs.\n' "$target" >&2
-exec cargo build --release "$@"
+# A caller explicitly choosing Cargo features keeps that selection.
+feature_args=()
+explicit=0
+lock_args=(--locked)
+for arg in "$@"; do
+  case "$arg" in
+    --locked|--frozen) lock_args=() ;;
+    --features|--features=*|-F|-F?*|--all-features|--no-default-features) explicit=1 ;;
+  esac
+done
+profile=${KAGI_BUILD_PROFILE:-full}
+case "$profile" in
+  full) (( explicit )) || feature_args=(--all-features) ;;
+  portable) (( explicit )) || feature_args=(--no-default-features --features isa-l,ipp,aocl,quic,rdma,scsi-target,ebpf) ;;
+  *) echo 'KAGI_BUILD_PROFILE must be full or portable' >&2; exit 2 ;;
+esac
+export CARGO_PROFILE_RELEASE_LTO=${CARGO_PROFILE_RELEASE_LTO:-thin}
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}
+exec cargo build "${lock_args[@]}" --release "${feature_args[@]}" "$@"

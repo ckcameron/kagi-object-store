@@ -4,7 +4,8 @@
 
 Run a complete, real Kagi cluster on a single workstation, without VMs,
 physical disks, root-level mounts, GPUs, or cloud resources. The default is
-six CPU-only containers, six directory-backed disks each, a validated
+six containers configured to use CPU execution (the shared image is built with
+all Cargo features by default), six directory-backed disks each, a validated
 RS(2,4) planner policy, and six Raft voters. Each simulated disk advertises 4 MiB and allocates no disk image;
 the directories grow only with actual writes. This is not a filesystem quota.
 
@@ -12,8 +13,12 @@ the directories grow only with actual writes. This is not a filesystem quota.
 
 - Linux or macOS with a local, running Docker Engine (28+ recommended) or
   Docker Desktop with Compose v2, and Python 3.9+.
-- Internet access for the first image build (Rust dependencies and base
-  images). Allow several minutes and a few GiB of temporary build cache.
+- Internet access for the first image build (Rust dependencies, signed Debian and
+  Intel package repositories, and pinned AOCL-LibMem source). The default full
+  `linux/amd64` image builds CUDA, HIP and OpenCL code even on a CPU-only host;
+  the SDKs require substantially more temporary build-cache space and time than
+  the portable profile. Six nodes share one image. Use `--build-profile portable`
+  for the smaller CPU-only build (no GPU SDKs).
   Later runs reuse Docker's build cache. Use a host with adequate memory
   for a Rust build and six small processes. Each running container is limited to
   one CPU, 512 MiB RAM and 128 processes (subject to daemon support).
@@ -24,7 +29,22 @@ From the repository root:
 
 ```sh
 python3 scripts/kagi-demo
+# Smaller reproducible demonstration without GPU SDKs:
+python3 scripts/kagi-demo --build-profile portable
 ```
+
+Full builds package CUDA/HIP/OpenCL runtime libraries, Intel IPP/oneTBB,
+ISA-L and AMD AOCL-LibMem, and perform ELF dependency and startup checks in the
+final image. Hardware acceleration itself requires appropriate host drivers,
+device access and matching architecture code objects. The demo deliberately
+keeps CPU execution and its original unprivileged device-free configuration.
+See [acceleration](../../docs/ACCELERATION.md) for full-build prerequisites.
+
+If `crun` itself reports a missing `libtbb.so.12`, repair the **host** runtime,
+not the image: on Arch/CachyOS, `sudo pacman -Syu onetbb`, then check
+`crun --version` and `ldd "$(command -v crun)"`. On Debian Bookworm/Trixie the
+runtime package is `libtbb12`. A healthy OCI runtime must start before the
+container libraries are accessible.
 
 The default `run` builds the actual Kagi binaries from the checkout,
 runs the CPU planner on the bundled tiny topology, generates fresh cluster
