@@ -29,10 +29,12 @@ RUN go version -m /out/kagi-csi
 FROM debian:trixie-slim
 ARG KAGI_BUILD_PROFILE
 COPY deploy/container/install-deps.sh deploy/container/check-runtime.sh /tmp/kagi-build/
-COPY --from=rust-build /opt/kagi /opt/kagi
 RUN sh /tmp/kagi-build/install-deps.sh "$KAGI_BUILD_PROFILE" runtime && \
     apt-get update && apt-get install -y --no-install-recommends ca-certificates nbd-client e2fsprogs util-linux kmod && rm -rf /var/lib/apt/lists/*
+COPY --from=rust-build /opt/kagi /opt/kagi
 COPY --from=rust-build /src/target/release/kagi-volume-nbd /usr/local/bin/kagi-volume-nbd
 COPY --from=go-build /out/kagi-csi /usr/local/bin/kagi-csi
-RUN sh /tmp/kagi-build/check-runtime.sh "$KAGI_BUILD_PROFILE" /usr/local/bin/kagi-volume-nbd && rm -rf /tmp/kagi-build
+RUN ldconfig && sh /tmp/kagi-build/check-runtime.sh "$KAGI_BUILD_PROFILE" /usr/local/bin/kagi-volume-nbd && rm -rf /tmp/kagi-build
+# Rusticl supports Intel iris and AMD radeonsi render devices.
+ENV RUSTICL_ENABLE=iris,radeonsi
 ENTRYPOINT ["/usr/local/bin/kagi-csi"]

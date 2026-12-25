@@ -23,9 +23,12 @@ for library in libtbb.so.12 libisal.so.2; do
     check_dynamic "$path"
 done
 if [ "$profile" = full ]; then
-    for library in libcudart.so.12 libamdhip64.so.5 libOpenCL.so.1 libipps.so.12 libaocl-libmem.so; do
+    for library in libcudart.so.12 libamdhip64.so.5 libOpenCL.so.1 libipps.so.12 libRusticlOpenCL.so.1 libamdocl64.so; do
         path=$(ldconfig -p | awk -v name="$library" '$1 == name && !found {print $NF; found=1}')
         test -n "$path" || { echo "Missing $library" >&2; exit 1; }
         check_dynamic "$path"
     done
+    test -r /etc/OpenCL/vendors/rusticl.icd
+    test -r /etc/OpenCL/vendors/amdocl64.icd
+    check_dynamic /opt/kagi/lib/libaocl-libmem.so
 fi

@@ -32,7 +32,9 @@ if [ "$stage" = build ]; then
 else
     apt-get install -y --no-install-recommends ca-certificates libstdc++6 libgcc-s1 libtbb12 libisal2
     if [ "$profile" = full ]; then
-        apt-get install -y --no-install-recommends libcudart12 libamdhip64-5 ocl-icd-libopencl1 rocm-opencl-icd intel-opencl-icd curl gnupg
+        # Trixie does not publish intel-opencl-icd. Mesa Rusticl's iris
+        # driver provides Intel GPU OpenCL without mixing Debian releases.
+        apt-get install -y --no-install-recommends libcudart12 libamdhip64-5 ocl-icd-libopencl1 rocm-opencl-icd mesa-opencl-icd curl gnupg
         # Install the runtime (not the entire oneAPI development toolkit).
         curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB -o /tmp/intel-oneapi-key
         keyhome=$(mktemp -d)
@@ -48,6 +50,7 @@ else
         find /opt/intel/oneapi -name 'libipps.so*' -o -name 'libtbb.so.12' -o -name 'libiomp5.so' | xargs -r -n1 dirname | sort -u > /etc/ld.so.conf.d/kagi-oneapi.conf
         grep -q '/ipp/' /etc/ld.so.conf.d/kagi-oneapi.conf
     fi
+    mkdir -p /opt/kagi/lib
     echo '/opt/kagi/lib' > /etc/ld.so.conf.d/kagi.conf
     ldconfig
 fi
