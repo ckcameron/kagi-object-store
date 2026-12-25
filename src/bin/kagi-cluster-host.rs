@@ -15,6 +15,8 @@ use kagi_object_store as _;
 mod block;
 #[path = "../cluster.rs"]
 mod cluster;
+#[path = "../console_ops.rs"]
+mod console_ops;
 #[path = "../erasure.rs"]
 mod erasure;
 #[path = "../filesystem.rs"]
@@ -792,6 +794,8 @@ struct V6State {
     namespace_lock: Arc<tokio::sync::Mutex<()>>,
     web_console: WebConsoleConfig,
     telemetry: telemetry::TelemetryStore,
+    tasks: console_ops::TaskTracker,
+    management_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Serialize)]
@@ -1415,6 +1419,7 @@ async fn membership_change(
     State(st): State<V6State>,
     Json(req): Json<MembershipRequest>,
 ) -> impl IntoResponse {
+    let _guard = st.management_lock.lock().await;
     if !st.meta.is_leader().await {
         return StatusCode::TEMPORARY_REDIRECT.into_response();
     }
@@ -1619,7 +1624,10 @@ async fn raft_vote(
     headers: axum::http::HeaderMap,
     Json(req): Json<VoteRequest>,
 ) -> impl IntoResponse {
-    if !verify_json(&st, &headers, "/internal/v1/raft/vote", &req).await {
+    if headers.get("x-kagi-pq-node").and_then(|v| v.to_str().ok())
+        != Some(req.candidate_id.as_str())
+        || !verify_json(&st, &headers, "/internal/v1/raft/vote", &req).await
+    {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if !request_authorized(&st.data.cfg, &headers) {
@@ -1636,7 +1644,9 @@ async fn raft_append(
     headers: axum::http::HeaderMap,
     Json(req): Json<AppendRequest>,
 ) -> impl IntoResponse {
-    if !verify_json(&st, &headers, "/internal/v1/raft/append", &req).await {
+    if headers.get("x-kagi-pq-node").and_then(|v| v.to_str().ok()) != Some(req.leader_id.as_str())
+        || !verify_json(&st, &headers, "/internal/v1/raft/append", &req).await
+    {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if !request_authorized(&st.data.cfg, &headers) {
@@ -2576,13 +2586,18 @@ async fn run_garbage_collector(st: V6State) {
             .take(st.gc.max_versions_per_cycle)
             .collect::<Vec<_>>();
         for g in pending {
+            let task = st
+                .tasks
+                .begin("garbage_collection", g.id.clone(), 1, "version");
             let Ok(_permit) = st
                 .maintenance
                 .acquire("garbage_collection", g.manifest.bytes.min(64 * 1024 * 1024))
                 .await
             else {
+                task.finish(false, "garbage collection deferred by maintenance policy");
                 break;
             };
+            task.start();
             let started = std::time::Instant::now();
             st.maintenance.charge_network(g.manifest.bytes).await;
             if !st.meta.is_leader().await || st.meta.status().await.term != term {
@@ -2590,6 +2605,7 @@ async fn run_garbage_collector(st: V6State) {
             }
             // Defense in depth: a queued record is never reclaimed while its captured WORM policy is active.
             if g.manifest.worm.immutable(now) {
+                task.finish(false, "version still under immutable retention");
                 continue;
             }
             // Commit a per-record destructive-operation fence before touching bytes.
@@ -2628,12 +2644,24 @@ async fn run_garbage_collector(st: V6State) {
                             error,
                         })
                         .await;
+                    task.finish(false, "fragment reclamation failed");
                 }
                 None => {
-                    let _ = st
-                        .meta
-                        .propose(MetadataCommand::GarbageCollected { id: g.id.clone() })
-                        .await;
+                    let success =
+                        committed(&st, MetadataCommand::GarbageCollected { id: g.id.clone() })
+                            .await
+                            .is_ok();
+                    if success {
+                        task.advance();
+                    }
+                    task.finish(
+                        success,
+                        if success {
+                            "garbage collection committed"
+                        } else {
+                            "garbage collection commit not confirmed"
+                        },
+                    );
                 }
             }
             st.maintenance.cpu_yield(started.elapsed()).await;
@@ -2825,6 +2853,9 @@ async fn run_snapshot_controller(st: V6State) {
             if delta >= st.snapshots.archive_after_delta_bytes
                 || ratio >= st.snapshots.archive_after_delta_ratio
             {
+                let task = st
+                    .tasks
+                    .begin("snapshot_archive", snap.id.clone(), 1, "snapshot");
                 if let Ok(_permit) = st
                     .maintenance
                     .acquire(
@@ -2833,10 +2864,24 @@ async fn run_snapshot_controller(st: V6State) {
                     )
                     .await
                 {
+                    task.start();
                     let started = std::time::Instant::now();
                     st.maintenance.charge_network(snap.logical_bytes).await;
-                    let _ = materialize_snapshot(&st, &snap.id).await;
+                    let success = materialize_snapshot(&st, &snap.id).await.is_ok();
+                    if success {
+                        task.advance();
+                    }
+                    task.finish(
+                        success,
+                        if success {
+                            "snapshot archive completed"
+                        } else {
+                            "snapshot archive not confirmed"
+                        },
+                    );
                     st.maintenance.cpu_yield(started.elapsed()).await;
+                } else {
+                    task.finish(false, "snapshot archive deferred by maintenance policy");
                 }
             }
         }
@@ -2920,14 +2965,32 @@ async fn run_background_scrubber(st: V6State) {
             .manifests
             .into_values()
             .collect();
+        if manifests.is_empty() {
+            continue;
+        }
+        let task = st.tasks.begin(
+            "scan",
+            "background scrub pass".into(),
+            manifests.len() as u64,
+            "objects",
+        );
+        let mut complete = true;
+        let mut healthy = true;
         for m in manifests {
+            if !st.meta.is_leader().await {
+                complete = false;
+                break;
+            }
+            task.queued();
             let Ok(_permit) = st
                 .maintenance
                 .acquire("scrub", m.bytes.min(256 * 1024 * 1024))
                 .await
             else {
+                complete = false;
                 break;
             };
+            task.start();
             let started = std::time::Instant::now();
             st.maintenance.charge_network(m.bytes).await;
             st.data
@@ -2937,21 +3000,38 @@ async fn run_background_scrubber(st: V6State) {
                 .insert(m.key.clone(), m.clone());
             match scrub_object(&st.data, &m.key).await {
                 Ok(chunks) if chunks.values().all(|ok| *ok) => {}
-                Ok(_) => st.monitor.emit(
-                    "error",
-                    "integrity",
-                    &m.key,
-                    "background scrub found an invalid or unavailable fragment",
-                ),
-                Err(error) => st.monitor.emit(
-                    "error",
-                    "integrity",
-                    &m.key,
-                    &format!("background scrub failed: {error}"),
-                ),
+                Ok(_) => {
+                    healthy = false;
+                    st.monitor.emit(
+                        "error",
+                        "integrity",
+                        &m.key,
+                        "background scrub found an invalid or unavailable fragment",
+                    );
+                }
+                Err(error) => {
+                    healthy = false;
+                    st.monitor.emit(
+                        "error",
+                        "integrity",
+                        &m.key,
+                        &format!("background scrub failed: {error}"),
+                    );
+                }
             }
+            task.advance();
             st.maintenance.cpu_yield(started.elapsed()).await;
         }
+        task.finish(
+            complete && healthy,
+            if !complete {
+                "scan interrupted; leadership or maintenance window changed"
+            } else if !healthy {
+                "scan completed with invalid or unavailable fragments"
+            } else {
+                "scan checked all objects"
+            },
+        );
     }
 }
 #[derive(Debug, Deserialize)]
@@ -2963,7 +3043,12 @@ async fn capacity_add(
     State(st): State<V6State>,
     Path(host): Path<String>,
     Json(req): Json<AddCapacityRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    let _guard = st.management_lock.lock().await;
+    capacity_add_unlocked(&st, host, req).await
+}
+
+async fn capacity_add_unlocked(st: &V6State, host: String, req: AddCapacityRequest) -> Response {
     let _foreground = st.maintenance.foreground();
     if !st.meta.is_leader().await {
         return StatusCode::TEMPORARY_REDIRECT.into_response();
@@ -3058,8 +3143,19 @@ async fn run_rebalancer(st: V6State) {
         let manifests: Vec<_> = ms.manifests.values().cloned().collect();
         drop(ms);
         let data = effective_data(&st).await;
+        let task = st.tasks.begin(
+            "rebalance",
+            format!("placement epoch {epoch}"),
+            manifests.len() as u64,
+            "objects",
+        );
         let mut complete = true;
         for old in manifests {
+            if !st.meta.is_leader().await {
+                complete = false;
+                break;
+            }
+            task.queued();
             let Ok(_permit) = st
                 .maintenance
                 .acquire("rebalance", old.bytes.min(256 * 1024 * 1024))
@@ -3068,6 +3164,7 @@ async fn run_rebalancer(st: V6State) {
                 complete = false;
                 break;
             };
+            task.start();
             let started = std::time::Instant::now();
             st.maintenance.charge_network(old.bytes).await;
             data.manifests
@@ -3101,11 +3198,20 @@ async fn run_rebalancer(st: V6State) {
                     break;
                 }
             }
+            task.advance();
             st.maintenance.cpu_yield(started.elapsed()).await;
         }
         if complete {
             completed_epoch = epoch
         }
+        task.finish(
+            complete,
+            if complete {
+                "placement epoch pass completed"
+            } else {
+                "pass incomplete; controller may retry"
+            },
+        );
     }
 }
 
@@ -3118,7 +3224,8 @@ async fn run_cluster_controller(st: V6State, cfg: NodeConfig) {
         if !st.meta.is_leader().await {
             continue;
         }
-        st.health.age(&cfg.cluster.hosts, &cfg.recovery).await;
+        let data = effective_data(&st).await;
+        st.health.age(&data.cfg.hosts, &cfg.recovery).await;
         let snap = st.health.snapshot().await;
         for (resource, h) in &snap {
             let _ = st
@@ -3133,7 +3240,7 @@ async fn run_cluster_controller(st: V6State, cfg: NodeConfig) {
         let mut ranked = Vec::new();
         for m in manifests {
             ranked.push((
-                object_risk(&m, &st.health, &cfg.cluster.hosts).await,
+                object_risk(&m, &st.health, &data.cfg.hosts).await,
                 m.key.clone(),
             ));
         }
@@ -3147,14 +3254,42 @@ async fn run_cluster_controller(st: V6State, cfg: NodeConfig) {
                 .get(&key)
                 .map(|m| m.bytes)
                 .unwrap_or(0);
+            if !st.meta.is_leader().await {
+                break;
+            }
+            let task = st.tasks.begin(
+                if risk == 0 {
+                    "repair"
+                } else {
+                    "proactive_repair"
+                },
+                key.clone(),
+                1,
+                "object",
+            );
             if risk == 0 {
                 /* system-necessary durability repair: never waits on maintenance policy */
-                if let Ok(m) = repair_object_with_health(&st.data, &key, &st.health).await {
-                    let _ = st
-                        .meta
-                        .propose(MetadataCommand::UpdateManifestPlacement { manifest: m })
-                        .await;
+                task.start();
+                let success = match repair_object_with_health(&data, &key, &st.health).await {
+                    Ok(m) => committed(
+                        &st,
+                        MetadataCommand::UpdateManifestPlacement { manifest: m },
+                    )
+                    .await
+                    .is_ok(),
+                    Err(_) => false,
+                };
+                if success {
+                    task.advance();
                 }
+                task.finish(
+                    success,
+                    if success {
+                        "repair placement committed"
+                    } else {
+                        "repair placement not confirmed"
+                    },
+                );
             } else if let Ok(_permit) = st
                 .maintenance
                 .acquire("proactive_repair", bytes.min(256 * 1024 * 1024))
@@ -3162,13 +3297,30 @@ async fn run_cluster_controller(st: V6State, cfg: NodeConfig) {
             {
                 let started = std::time::Instant::now();
                 st.maintenance.charge_network(bytes).await;
-                if let Ok(m) = repair_object_with_health(&st.data, &key, &st.health).await {
-                    let _ = st
-                        .meta
-                        .propose(MetadataCommand::UpdateManifestPlacement { manifest: m })
-                        .await;
+                task.start();
+                let success = match repair_object_with_health(&data, &key, &st.health).await {
+                    Ok(m) => committed(
+                        &st,
+                        MetadataCommand::UpdateManifestPlacement { manifest: m },
+                    )
+                    .await
+                    .is_ok(),
+                    Err(_) => false,
+                };
+                if success {
+                    task.advance();
                 }
+                task.finish(
+                    success,
+                    if success {
+                        "repair placement committed"
+                    } else {
+                        "repair placement not confirmed"
+                    },
+                );
                 st.maintenance.cpu_yield(started.elapsed()).await;
+            } else {
+                task.finish(false, "repair deferred by maintenance policy");
             }
         }
     }
@@ -3214,7 +3366,8 @@ async fn send_heartbeats(st: V6State, cfg: NodeConfig) {
         let mut disk_serials = BTreeMap::new();
         let mut disk_media_errors = BTreeMap::new();
         let mut disk_critical_warning = BTreeMap::new();
-        if let Some(h) = cfg.cluster.hosts.iter().find(|h| h.id == cfg.local_host) {
+        let effective = effective_cluster_config(&st).await;
+        if let Some(h) = effective.hosts.iter().find(|h| h.id == cfg.local_host) {
             for d in &h.disks {
                 let p = cfg.data_root.join("disks").join(&d.id);
                 let fs_ok = tokio::fs::create_dir_all(&p).await.is_ok()
@@ -3348,9 +3501,8 @@ async fn local_console_summary(st: &V6State) -> serde_json::Value {
             )
         })
         .count();
-    let capacity = st
-        .data
-        .cfg
+    let capacity = effective_cluster_config(st)
+        .await
         .hosts
         .iter()
         .flat_map(|h| h.disks.iter())
@@ -3358,7 +3510,7 @@ async fn local_console_summary(st: &V6State) -> serde_json::Value {
         .sum::<u64>();
     let (site, rack) = host_site_rack(st);
     serde_json::json!( {
-        "node_id":st.data.local_host,"site":site,"rack":rack,"role":format!("{:?}",raft.role).to_lowercase(),"term":raft.term,"leader":raft.leader,"objects":objects,"logical_bytes":logical_bytes,"physical_bytes":physical_bytes,"fragments":fragments,"healthy_resources":healthy,"capacity_bytes":capacity,"placement_epoch":ms.placement_epoch,"pending_gc":ms.garbage.len(),"snapshots":ms.snapshots.len(),"buckets":ms.buckets.len(),"system":webui::system_stats(),"telemetry":st.telemetry.current(),"maintenance":st.maintenance.status()
+        "node_id":st.data.local_host,"reachable":true,"raft_node_id":raft.node_id,"commit_index":raft.commit_index,"last_applied":raft.last_applied,"last_log_index":raft.last_log_index,"quorum":raft.quorum,"voters":raft.voters,"joint":raft.joint,"tasks":st.tasks.snapshot(),"site":site,"rack":rack,"role":format!("{:?}",raft.role).to_lowercase(),"term":raft.term,"leader":raft.leader,"objects":objects,"logical_bytes":logical_bytes,"physical_bytes":physical_bytes,"fragments":fragments,"healthy_resources":healthy,"capacity_bytes":capacity,"placement_epoch":ms.placement_epoch,"pending_gc":ms.garbage.len(),"snapshots":ms.snapshots.len(),"buckets":ms.buckets.len(),"system":webui::system_stats(),"telemetry":st.telemetry.current(),"maintenance":st.maintenance.status()
     }
     )
 }
@@ -3380,24 +3532,39 @@ async fn cluster_console_summaries(st: &V6State) -> Vec<serde_json::Value> {
     let Some(id) = st.data.pq_identity.as_ref() else {
         return out;
     };
-    for h in &st.data.cfg.hosts {
-        if h.id == st.data.local_host {
-            continue;
-        }
-        let path = "/internal/v1/ui/node";
-        let Ok(auth) = pq::signed_headers(id, "GET", path, &[]) else {
-            continue;
-        };
-        let req = st
-            .data
-            .client
-            .get(format!("{}{}", h.endpoint.trim_end_matches('/'), path));
-        if let Ok(r) = pq::apply_headers(req, auth).send().await {
-            if r.status().is_success() {
-                if let Ok(v) = r.json::<serde_json::Value>().await {
-                    out.push(v)
-                }
+    use futures_util::StreamExt;
+    let hosts = st
+        .data
+        .cfg
+        .hosts
+        .iter()
+        .filter(|h| h.id != st.data.local_host)
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut results = futures_util::stream::iter(hosts)
+        .map(|h| async move {
+            let path = "/internal/v1/ui/node";
+            let auth = pq::signed_headers(id, "GET", path, &[]).ok()?;
+            let req = st
+                .data
+                .client
+                .get(format!("{}{}", h.endpoint.trim_end_matches('/'), path))
+                .timeout(std::time::Duration::from_secs(3));
+            let response = pq::apply_headers(req, auth).send().await.ok()?;
+            if !response.status().is_success() {
+                return None;
             }
+            let mut node = response.json::<serde_json::Value>().await.ok()?;
+            if node["node_id"] != h.id {
+                return None;
+            }
+            node["reachable"] = serde_json::json!(true);
+            Some(node)
+        })
+        .buffer_unordered(8);
+    while let Some(result) = results.next().await {
+        if let Some(node) = result {
+            out.push(node);
         }
     }
     out
@@ -3407,7 +3574,14 @@ async fn ui_summary(State(st): State<V6State>, headers: axum::http::HeaderMap) -
     if console_auth(&st, &headers, false).is_none() {
         return webui::unauthorized();
     }
-    let nodes = cluster_console_summaries(&st).await;
+    let mut nodes = cluster_console_summaries(&st).await;
+    // The general summary is visible to viewer accounts; task targets require
+    // separate redaction/policy checks in the operations console endpoint.
+    for node in &mut nodes {
+        if let Some(object) = node.as_object_mut() {
+            object.remove("tasks");
+        }
+    }
     let objects = nodes
         .iter()
         .map(|n| n["objects"].as_u64().unwrap_or(0))
@@ -3958,6 +4132,8 @@ async fn main() -> Result<()> {
         namespace_lock: Arc::new(tokio::sync::Mutex::new(())),
         web_console: cfg.web_console.clone(),
         telemetry,
+        tasks: console_ops::TaskTracker::default(),
+        management_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
     // Local administrative CLI object operations use the same configured rules.
     let cli_access = match &cli.command {
@@ -4155,6 +4331,27 @@ async fn main() -> Result<()> {
                 .route("/", get(kagi_root))
                 .route("/ui", get(kagi_ui))
                 .route("/ui/api/summary", get(ui_summary))
+                .route("/ui/api/cluster", get(console_ops::cluster))
+                .route(
+                    "/ui/api/cluster/membership",
+                    axum::routing::post(console_ops::change_membership),
+                )
+                .route(
+                    "/ui/api/cluster/capacity",
+                    axum::routing::post(console_ops::add_capacity),
+                )
+                .route(
+                    "/ui/api/cluster/rebalance",
+                    axum::routing::post(console_ops::rebalance),
+                )
+                .route(
+                    "/ui/api/cluster/repair",
+                    axum::routing::post(console_ops::repair),
+                )
+                .route(
+                    "/ui/api/cluster/scrub",
+                    axum::routing::post(console_ops::scrub),
+                )
                 .route("/ui/api/telemetry", get(ui_telemetry))
                 .route("/ui/api/disk/:disk/tune", axum::routing::post(ui_disk_tune))
                 .route("/ui/api/objects", get(ui_objects))

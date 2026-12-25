@@ -2261,9 +2261,11 @@ async fn repair_object_inner(
         .iter()
         .zip(&desired)
         .all(|(chunk, targets)| chunk.replicas.len() == targets.len());
-    if planned.is_some() && !fully_placed {
-        // Until every planned destination is verified, preserve the entire old
-        // stripe. Its replicas can include temporarily unreachable disks.
+    if !fully_placed {
+        // Until every desired destination is verified, preserve the entire old
+        // stripe in both planned and legacy layouts. Otherwise a legacy
+        // capacity-triggered rebalance could retire old replicas while a
+        // destination disk is unavailable.
         for previous_chunk in old_chunks {
             let Some(chunk) = chunks.get_mut(previous_chunk.chunk as usize) else {
                 continue;

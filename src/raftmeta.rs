@@ -823,9 +823,13 @@ impl RaftNode {
             persistence_lock: Arc::new(tokio::sync::Mutex::new(())),
         };
         n.apply_committed().await?;
+        let state = n.store.state().await;
+        if state.membership.is_some() || state.joint_membership.is_some() {
+            n.refresh_peers_from_membership(&n.membership().await).await;
+        }
         Ok(n)
     }
-    async fn membership(&self) -> Membership {
+    pub async fn membership(&self) -> Membership {
         let s = self.store.state().await;
         if let Some(j) = s.joint_membership {
             let mut voters = j.old.voters.clone();
@@ -861,6 +865,7 @@ impl RaftNode {
 
     /// Replay only committed entries, advancing the state machine one log index at a time.
     async fn apply_committed(&self) -> Result<()> {
+        let mut membership_changed = false;
         loop {
             let applied = self.store.state().await.applied_index;
             let e = {
@@ -872,9 +877,23 @@ impl RaftNode {
                 }
             };
             match e {
-                Some(e) => self.store.apply(e.index, e.command).await?,
+                Some(e) => {
+                    membership_changed |= matches!(
+                        &e.command,
+                        MetadataCommand::BeginJointMembership { .. }
+                            | MetadataCommand::FinalizeMembership { .. }
+                    );
+                    self.store.apply(e.index, e.command).await?;
+                }
                 None => break,
             }
+        }
+        // Leader keeps the old+new replication targets until finalization
+        // heartbeats deliver the commit to removed voters. Followers update
+        // their election/replication peers as soon as membership is applied.
+        if membership_changed && !self.is_leader().await {
+            let members = self.membership().await;
+            self.refresh_peers_from_membership(&members).await;
         }
         Ok(())
     }
@@ -912,7 +931,9 @@ impl RaftNode {
     }
     pub async fn request_vote(&self, r: VoteRequest) -> Result<VoteResponse> {
         let members = self.membership().await;
-        if !members.voters.contains_key(&r.candidate_id) {
+        if !members.voters.contains_key(&r.candidate_id)
+            || !members.voters.contains_key(&self.node_id)
+        {
             return Ok(VoteResponse {
                 term: self.persistent.read().await.current_term,
                 vote_granted: false,
@@ -950,7 +971,7 @@ impl RaftNode {
     }
     pub async fn append_entries(&self, r: AppendRequest) -> Result<AppendResponse> {
         let current = self.persistent.read().await.current_term;
-        if r.term < current {
+        if r.term < current || !self.membership().await.voters.contains_key(&r.leader_id) {
             return Ok(AppendResponse {
                 term: current,
                 success: false,
@@ -1021,6 +1042,16 @@ impl RaftNode {
         }
         let (entry, prev_i, prev_t) = {
             let mut p = self.persistent.write().await;
+            if p.log.iter().any(|e| {
+                e.index > p.commit_index
+                    && matches!(
+                        &e.command,
+                        MetadataCommand::BeginJointMembership { .. }
+                            | MetadataCommand::FinalizeMembership { .. }
+                    )
+            }) {
+                bail!("uncommitted membership transition requires quorum recovery");
+            }
             let index = p.log.last().map(|e| e.index + 1).unwrap_or(1);
             let e = LogEntry {
                 term: p.current_term,
@@ -1234,6 +1265,24 @@ impl RaftNode {
         }
     }
     pub async fn change_membership(&self, new_membership: Membership) -> Result<(u64, u64)> {
+        self.change_membership_checked(None, new_membership).await
+    }
+
+    /// Compare-and-change prevents the console's quorum preflight from overwriting a concurrent transition.
+    pub async fn change_membership_from(
+        &self,
+        expected: Membership,
+        new_membership: Membership,
+    ) -> Result<(u64, u64)> {
+        self.change_membership_checked(Some(expected), new_membership)
+            .await
+    }
+
+    async fn change_membership_checked(
+        &self,
+        expected: Option<Membership>,
+        new_membership: Membership,
+    ) -> Result<(u64, u64)> {
         let _guard = self.proposal_lock.lock().await;
         if !self.is_leader().await {
             bail!("not raft leader")
@@ -1248,6 +1297,15 @@ impl RaftNode {
             let peers = self.peers.read().await.clone();
             Membership::from_local_and_peers(&self.node_id, String::new(), &peers)
         };
+        if expected.as_ref().is_some_and(|m| m != &old) {
+            bail!("membership changed during preflight; refresh cluster state");
+        }
+        {
+            let p = self.persistent.read().await;
+            if p.log.last().is_some_and(|e| e.index > p.commit_index) {
+                bail!("cannot change membership with an uncommitted Raft log");
+            }
+        }
         if !new_membership.voters.contains_key(&self.node_id) {
             /* leader may remove itself, but finalization must happen first */
         }
@@ -1263,7 +1321,9 @@ impl RaftNode {
                 Some(&joint),
             )
             .await?;
-        self.refresh_peers_from_membership(&joint.new).await;
+        let mut union = joint.old.clone();
+        union.voters.extend(joint.new.voters.clone());
+        self.refresh_peers_from_membership(&union).await;
         let finish = self
             .propose_membership(
                 MetadataCommand::FinalizeMembership {
@@ -1727,6 +1787,45 @@ mod regression_tests {
         assert_eq!(disk.log.len(), 12);
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
+    #[tokio::test]
+    async fn failed_membership_transition_cannot_be_committed_by_ordinary_command() {
+        let (state, root) = crate::security_integration_tests::fixture().await;
+        let node = state.meta;
+        *node.role.write().await = Role::Leader;
+        let old = node.membership().await;
+        let mut new = old.clone();
+        for id in ["offline-a", "offline-b"] {
+            new.voters.insert(
+                id.into(),
+                RaftPeer {
+                    id: id.into(),
+                    endpoint: "http://127.0.0.1:1".into(),
+                    site: None,
+                    rack: None,
+                    pq_public_key_b64: None,
+                },
+            );
+        }
+        assert!(node.change_membership_from(old, new).await.is_err());
+        let status = node.status().await;
+        assert_eq!(status.commit_index, 0);
+        assert_eq!(status.last_log_index, 1);
+        let result = node
+            .propose(MetadataCommand::PutBucket {
+                bucket: BucketRecord {
+                    name: "must-not-commit".into(),
+                    ..Default::default()
+                },
+            })
+            .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("uncommitted membership transition"));
+        assert_eq!(node.status().await.commit_index, 0);
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
     #[tokio::test]
     async fn joint_membership_requires_both_majorities() {
         let (state, root) = crate::security_integration_tests::fixture().await;
