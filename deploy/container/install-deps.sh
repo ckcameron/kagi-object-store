@@ -32,9 +32,15 @@ if [ "$stage" = build ]; then
 else
     apt-get install -y --no-install-recommends ca-certificates libstdc++6 libgcc-s1 libtbb12 libisal2
     if [ "$profile" = full ]; then
-        # Trixie does not publish intel-opencl-icd. Mesa Rusticl's iris
-        # driver provides Intel GPU OpenCL without mixing Debian releases.
-        apt-get install -y --no-install-recommends libcudart12 libamdhip64-5 ocl-icd-libopencl1 rocm-opencl-icd mesa-opencl-icd curl gnupg
+        # Debian declares these ICD packages mutually incompatible. Mesa
+        # Rusticl supports Intel Iris and AMD RadeonSI; ROCm is an opt-in
+        # alternative for AMD-only OpenCL. HIP is retained with either ICD.
+        case "${KAGI_OPENCL_ICD:-mesa}" in
+            mesa) opencl_icd=mesa-opencl-icd ;;
+            rocm) opencl_icd=rocm-opencl-icd ;;
+            *) echo "KAGI_OPENCL_ICD must be mesa or rocm" >&2; exit 2 ;;
+        esac
+        apt-get install -y --no-install-recommends libcudart12 libamdhip64-5 ocl-icd-libopencl1 "$opencl_icd" curl gnupg
         # Install the runtime (not the entire oneAPI development toolkit).
         curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB -o /tmp/intel-oneapi-key
         keyhome=$(mktemp -d)

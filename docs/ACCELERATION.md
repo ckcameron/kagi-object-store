@@ -27,7 +27,7 @@ validation target.
 The demo and CSI Dockerfiles default to `KAGI_BUILD_PROFILE=full` on linux/amd64.
 The Debian Trixie build stage installs CUDA 12.4 and HIP/ROCm 5.7 toolchains,
 OpenCL headers and a pinned AOCL-LibMem source build; the runtime installs
-CUDA, HIP, OpenCL (ROCm and Mesa Rusticl ICDs), ISA-L, Intel IPP and oneTBB, plus the
+CUDA, HIP, OpenCL (Mesa Rusticl by default, ROCm available as an alternate ICD), ISA-L, Intel IPP and oneTBB, plus the
 AOCL library. Only runtime libraries and the application are copied into the
 final image, not the compilers. `KAGI_BUILD_PROFILE=portable` omits GPU SDKs and
 vendor IPP/AOCL runtimes (built-in fallback remains available); it does include
@@ -36,7 +36,7 @@ dispatch rather than the builder machine's CPU instructions.
 
 Build arguments `KAGI_CUDA_ARCH` (comma-separated compute capability numbers)
 and `KAGI_HIP_ARCH` (comma-separated `gfx` targets) select GPU code objects.
-Trixie ships Mesa Rusticl for Intel Iris/AMD Radeon OpenCL; the image sets `RUSTICL_ENABLE=iris,radeonsi`. Intel NEO's `intel-opencl-icd` package is not available in Trixie, so no mixed-suite packages are used. Intel IPP remains installed from the signed oneAPI repository.
+Trixie ships Mesa Rusticl for Intel Iris/AMD Radeon OpenCL; the image sets `RUSTICL_ENABLE=iris,radeonsi`. Intel NEO's `intel-opencl-icd` package is not available in Trixie, so no mixed-suite packages are used. Trixie explicitly declares `rocm-opencl-icd` and `mesa-opencl-icd` mutually incompatible. For AMD-only deployments that prefer ROCm's OpenCL implementation, pass `--build-arg KAGI_OPENCL_ICD=rocm`; the HIP runtime and all Cargo features are included with either ICD. Intel IPP remains installed from the signed oneAPI repository.
 
 The default CUDA targets are 75, 80, 86, 89, 90 with PTX for the last target;
 HIP defaults to gfx900, gfx906, gfx908, gfx90a, gfx1030, gfx1100, gfx1103.

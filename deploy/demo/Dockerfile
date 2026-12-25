@@ -20,14 +20,15 @@ RUN KAGI_HIP_ARCH="$KAGI_HIP_ARCH" KAGI_CUDA_ARCH="$KAGI_CUDA_ARCH" sh /tmp/kagi
 
 FROM debian:trixie-slim
 ARG KAGI_BUILD_PROFILE
+ARG KAGI_OPENCL_ICD=mesa
 COPY deploy/container/install-deps.sh deploy/container/check-runtime.sh /tmp/kagi-build/
-RUN sh /tmp/kagi-build/install-deps.sh "$KAGI_BUILD_PROFILE" runtime && \
+RUN KAGI_OPENCL_ICD="$KAGI_OPENCL_ICD" sh /tmp/kagi-build/install-deps.sh "$KAGI_BUILD_PROFILE" runtime && \
     apt-get update && apt-get install -y --no-install-recommends b3sum ca-certificates openssl && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/kagi /opt/kagi
 COPY --from=build /src/target/release/kagi-cluster-host /usr/local/bin/kagi-cluster-host
 COPY --from=build /src/target/release/kagi-config /usr/local/bin/kagi-config
 COPY deploy/demo/bootstrap.sh /usr/local/bin/kagi-demo-bootstrap
-RUN ldconfig && sh /tmp/kagi-build/check-runtime.sh "$KAGI_BUILD_PROFILE" /usr/local/bin/kagi-cluster-host /usr/local/bin/kagi-config && rm -rf /tmp/kagi-build
+RUN ldconfig && KAGI_OPENCL_ICD="$KAGI_OPENCL_ICD" sh /tmp/kagi-build/check-runtime.sh "$KAGI_BUILD_PROFILE" /usr/local/bin/kagi-cluster-host /usr/local/bin/kagi-config && rm -rf /tmp/kagi-build
 ENV TOKIO_WORKER_THREADS=2 RAYON_NUM_THREADS=2
 # Rusticl supports Intel iris and AMD radeonsi render devices.
 ENV RUSTICL_ENABLE=iris,radeonsi
