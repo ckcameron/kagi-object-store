@@ -14,6 +14,14 @@ kagi-config --config examples/montecarlo-topology.yaml --output kagi.generated.y
 Review `optimizer`, `policies`, and `keyspace.disks` before provisioning. Keep
 the planned disk IDs, mount paths, and slot ranges stable during deployment.
 
+## Instantiate a test layout
+
+To turn a selected `kagi-config` deployment directly into a disposable local
+cluster, run `python3 scripts/kagi-demo --plan kagi.generated.yaml --policy default up`.
+This generates per-node configs, TLS/ML-DSA identities and directory-backed
+storage using the validated plan; it does not reuse production credentials
+or touch the planner's physical devices. See the [demo guide](../deploy/demo/README.md).
+
 ## Preparing disks
 
 Create/mount each physical device at the generated `path`. Use stable `/dev/disk/by-id` or multipath names in `device_path` rather than transient kernel names where practical. The runtime probes configured serial/WWN/transport information before admitting media for placement.

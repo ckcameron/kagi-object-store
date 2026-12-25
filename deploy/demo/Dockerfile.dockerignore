@@ -1,0 +1,14 @@
+# Only the inputs needed for the demo build; never send local state or keys.
+**
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!benches/
+!benches/**
+!src/
+!src/**
+!vendor/
+!vendor/**
+!deploy/
+!deploy/demo/
+!deploy/demo/bootstrap.sh

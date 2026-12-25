@@ -483,6 +483,21 @@ Copyright (c) 2026 CK Cameron. Kagi source code, scripts, configuration examples
 
 The fileguard-derived security workspace and third-party dependencies retain their upstream licenses; see [Third-Party Notices](THIRD-PARTY-NOTICES.md). Generated validation logs are historical evidence, not new license declarations.
 
+## One-command container demo
+
+```sh
+python3 scripts/kagi-demo                # start, test, automatically tear down
+python3 scripts/kagi-demo up             # keep six-node demo running for inspection
+python3 scripts/kagi-demo down           # remove only the demo's resources
+```
+
+To instantiate a generated placement layout directly, use
+`python3 scripts/kagi-demo --plan kagi.generated.yaml --policy default up`.
+For an automatic planner-to-cluster run:
+`python3 scripts/kagi-demo --topology deploy/demo/topology.json run`.
+The demo uses tiny directory-backed test disks without physical device
+provisioning. See the [demo guide](deploy/demo/README.md).
+
 ## VM lab and Kubernetes storage
 
 An idempotent eight-VM Ubuntu/KVM lab deployment and a Kubernetes CSI driver for Kagi logical volumes are documented in [the VM and Kubernetes storage guide](deploy/kubernetes/csi/README.md). The CSI driver provisions volumes through the Kagi API, uses Raft-backed persistent reservations to fence a volume to one Kubernetes node, and publishes filesystem or raw-block devices through NBD.

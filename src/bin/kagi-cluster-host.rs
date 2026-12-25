@@ -162,6 +162,15 @@ enum Cmd {
         #[arg(long)]
         secret: PathBuf,
     },
+    /// Extract and validate one planner deployment as JSON (no credentials required).
+    InspectPlan {
+        /// Output produced by kagi-config.
+        #[arg(long)]
+        plan: PathBuf,
+        /// Policy to extract from the generated output.
+        #[arg(long, default_value = "default")]
+        policy: String,
+    },
     /// Add/update a local web-console user using a password read from a file.
     WebUserAdd {
         /// Console login name.
@@ -3871,6 +3880,18 @@ async fn main() -> Result<()> {
         println!("generated ML-DSA-87 identity: {}", public.display());
         return Ok(());
     }
+    if let Cmd::InspectPlan { plan, policy } = &cli.command {
+        let reference = PlannerOutputRef {
+            path: fs::canonicalize(plan)?,
+            policy: policy.clone(),
+        };
+        let (deployment, _) = reference.load(&cli.config)?;
+        deployment
+            .validate_tolerance()
+            .context("invalid placement plan")?;
+        println!("{}", serde_json::to_string_pretty(&deployment)?);
+        return Ok(());
+    }
     let cfg = load(&cli.config)?;
     security::validate(&cfg.security)?;
     if matches!(cli.command, Cmd::Audit) {
@@ -3963,6 +3984,7 @@ async fn main() -> Result<()> {
     }
     match cli.command {
         Cmd::Audit => unreachable!("handled before runtime startup"),
+        Cmd::InspectPlan { .. } => unreachable!("handled before runtime startup"),
         Cmd::Serve => {
             if cfg
                 .cluster
