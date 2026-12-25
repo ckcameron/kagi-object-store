@@ -89,7 +89,7 @@ python3 scripts/kagi-demo down
 
 `up` keeps the tested cluster and a sample object running. It prints each
 loopback HTTPS endpoint, the leader's web-console URL and the location of
-a randomly generated viewer password. The private demo CA is printed as
+the randomly generated password for the **admin** user (administrator role on every node). The password is stored in the private demo state directory, not printed to logs. Existing viewer-only demos retain their original `demo` login; launch a fresh demo for the new administrator account. The private demo CA is printed as
 a path; use it with `curl --cacert` or a browser profile that trusts only that
 CA. The script does not change your system trust store. `smoke` performs
 another object round trip and delete. `down` is idempotent and removes only
@@ -151,6 +151,6 @@ end-to-end post-quantum security. Use synthetic data only. The launcher
 does not mount an engine socket or any physical disk into a container.
 
 The demo workflow in GitHub Actions exercises actual Docker Compose and
-native rootless Podman startup, object I/O, planner-to-layout deployment, and
+native rootless Podman startup, object I/O, planner-to-layout deployment, authenticated administrator access on every node, and
 cleanup. Local Python tests cover layout generation, engine selection and
 cleanup safety without requiring either engine.

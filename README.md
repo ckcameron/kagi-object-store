@@ -504,7 +504,8 @@ To instantiate a generated placement layout directly, use
 For an automatic planner-to-cluster run:
 `python3 scripts/kagi-demo --topology deploy/demo/topology.json run`.
 The demo uses tiny directory-backed test disks without physical device
-provisioning. See the [demo guide](deploy/demo/README.md).
+provisioning. New demos create an `admin` console user with a fresh random
+password stored in the private state directory (printed as a file path). See the [demo guide](deploy/demo/README.md).
 
 ## VM lab and Kubernetes storage
 

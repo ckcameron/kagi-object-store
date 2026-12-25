@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
 """Pure configuration and ownership tests; real engine tests run in CI."""
+import io
+import urllib.error
 import importlib.machinery
 import importlib.util
 import json
@@ -64,6 +66,48 @@ class DemoTest(unittest.TestCase):
         with patch.object(demo.shutil, "which", side_effect=lambda name: "/usr/bin/podman" if name == "podman" else None):
             self.assertEqual(demo.choose_engine("auto"), "podman")
 
+    def test_default_console_admin_provisioning_and_legacy_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            example = demo.Demo(state, 10)
+            self.assertEqual(example.console_user, "admin")
+            (state / "password").write_text("generated-test-password")
+            with patch.object(example, "init_container") as init:
+                example.create_console_admin(state)
+                init.assert_called_once_with(
+                    "/usr/local/bin/kagi-cluster-host", "--config", "/demo/node.yaml",
+                    "web-user-add", "admin", "--role", "admin", "--password-file",
+                    "/demo/password", mount=state)
+            self.assertFalse((state / "password").exists())
+            marker = {"version": 1, "project": "kagi-demo-0123456789abcdef"}
+            demo.write_json(state / demo.MARKER, marker)
+            self.assertEqual(example.load().console_user, "demo")
+            demo.write_json(state / demo.MARKER, {**marker, "console_user": "admin"})
+            self.assertEqual(example.load().console_user, "admin")
+
+    def test_admin_probe_requires_admin_authorization(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            example = demo.Demo(state, 10)
+            (state / "password").write_text("generated-test-password")
+            endpoint = "https://127.0.0.1:12345"
+            def error(code, body=b""):
+                return urllib.error.HTTPError(endpoint, code, "test", {}, io.BytesIO(body))
+            with patch.object(example, "request", side_effect=[
+                error(401), b"<html>console</html>", error(401),
+                error(404, b"disk is not configured on this node")
+            ]) as request:
+                example.check_console_admin({"node1": endpoint})
+                self.assertEqual(request.call_args_list[1].kwargs["auth"], ("admin", "generated-test-password"))
+                self.assertEqual(request.call_args_list[3].kwargs["auth"], ("admin", "generated-test-password"))
+                self.assertNotIn("auth", request.call_args_list[2].kwargs)
+                self.assertEqual(request.call_args_list[3].args[2:], ("POST", b"{}"))
+            with patch.object(example, "request", side_effect=[
+                error(401), b"<html>console</html>", error(401), error(401)
+            ]):
+                with self.assertRaisesRegex(RuntimeError, "admin authorization failed"):
+                    example.check_console_admin({"node1": endpoint})
+
     def test_native_podman_build_and_marker(self):
         with tempfile.TemporaryDirectory() as temporary:
             state = Path(temporary) / "demo"
@@ -75,6 +119,7 @@ class DemoTest(unittest.TestCase):
                 self.assertIn("KAGI_BUILD_PROFILE=full", cmd.call_args.args)
                 self.assertIn(f"localhost/{example.project}", cmd.call_args.args)
             self.assertEqual(demo.Demo(state, 10).load().engine, "podman")
+            self.assertEqual(demo.Demo(state, 10).load().console_user, "admin")
 
     def test_native_podman_node_and_init_arguments(self):
         state = Path("/tmp/kagi-demo-test")

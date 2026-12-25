@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
 # Disposable local cluster; never operates on physical disks or an existing cluster.
 import argparse
+import base64
 import concurrent.futures
 import fcntl
 import json
@@ -192,6 +193,7 @@ class Demo:
         self.topology = topology
         self.build_profile = build_profile
         self.engine = engine
+        self.console_user = "admin"
         self.rootless = False
         self.plan = None
         self.hosts = default_hosts()
@@ -213,6 +215,10 @@ class Demo:
         if engine not in ("docker", "podman"):
             raise RuntimeError("Invalid engine in demo ownership marker")
         self.engine = engine
+        # Markers from earlier releases describe their original viewer account.
+        self.console_user = info.get("console_user", "demo")
+        if self.console_user not in ("admin", "demo"):
+            raise RuntimeError("Invalid console account in demo ownership marker")
         layout = self.state / "layout.json"
         if layout.is_symlink():
             raise RuntimeError("Refusing a symlinked demo layout")
@@ -279,6 +285,12 @@ class Demo:
             "--entrypoint", entrypoint, self.image, *args, capture=capture,
         )
 
+    def create_console_admin(self, directory):
+        self.init_container("/usr/local/bin/kagi-cluster-host", "--config",
+                            "/demo/node.yaml", "web-user-add", "admin", "--role",
+                            "admin", "--password-file", "/demo/password", mount=directory)
+        (directory / "password").unlink()
+
     def start_nodes(self):
         if self.engine == "docker":
             self.compose("up", "--detach", "--no-build")
@@ -300,7 +312,8 @@ class Demo:
         # Exclusive creation is essential: never adopt or erase an existing directory.
         self.state.mkdir(mode=0o700, parents=False, exist_ok=False)
         self.project = PREFIX + uuid.uuid4().hex[:16]
-        write_json(self.state / MARKER, {"version": 1, "project": self.project, "engine": self.engine})
+        write_json(self.state / MARKER, {"version": 1, "project": self.project, "engine": self.engine,
+                                         "console_user": self.console_user})
         print("Building Kagi from the current checkout (first build may take several minutes).", flush=True)
         command(*self.cli, "build", *(["--layers"] if self.engine == "podman" else []), "-f", str(ROOT / "deploy/demo/Dockerfile"),
                 "--build-arg", f"KAGI_BUILD_PROFILE={self.build_profile}",
@@ -337,10 +350,7 @@ class Demo:
                 (directory / "data" / "disks" / disk["id"]).mkdir(parents=True, mode=0o700)
             write_json(directory / "node.yaml", make_config(node, self.project, join, join_hash, metadata,
                                                            self.hosts, self.plan))
-            self.init_container("/usr/local/bin/kagi-cluster-host", "--config",
-                                "/demo/node.yaml", "web-user-add", "demo", "--role",
-                                "viewer", "--password-file", "/demo/password", mount=directory)
-            (directory / "password").unlink()
+            self.create_console_admin(directory)
         for file in ("join.b64", "join.hash", "metadata.b64"):
             (self.state / file).unlink()
         print(f"Starting {len(self.hosts)} Kagi nodes on a dedicated bridge...", flush=True)
@@ -361,7 +371,8 @@ class Demo:
             result[host["id"]] = "https://" + address
         return result
 
-    def request(self, endpoint, path, method="GET", data=None):
+    def request(self, endpoint, path, method="GET", data=None, *, auth=None,
+                content_type="application/octet-stream"):
         # This is a private, disposable cluster. Verify its CA; never use curl -k.
         context = ssl.create_default_context(cafile=str(self.state / "ca.pem"))
         context.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -370,9 +381,15 @@ class Demo:
                 return None
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect())
-        req = urllib.request.Request(endpoint + path, method=method, data=data,
-                                     headers={"x-kagi-unix-uid": "1000", "x-kagi-unix-gids": "1000",
-                                              "Content-Type": "application/octet-stream"})
+        headers = {"x-kagi-unix-uid": "1000", "x-kagi-unix-gids": "1000",
+                   "Content-Type": content_type}
+        if auth is not None:
+            # Never put credentials in a URL, process argument or log.
+            if not re.fullmatch(r"https://127\.0\.0\.1:[0-9]+", endpoint):
+                raise RuntimeError("Refusing to send demo credentials to a non-loopback endpoint")
+            headers["Authorization"] = "Basic " + base64.b64encode(
+                f"{auth[0]}:{auth[1]}".encode("utf-8")).decode("ascii")
+        req = urllib.request.Request(endpoint + path, method=method, data=data, headers=headers)
         with opener.open(req, timeout=8) as response:
             return response.read()
 
@@ -397,8 +414,51 @@ class Demo:
             time.sleep(1)
         raise RuntimeError(f"Timed out waiting for Raft convergence: {last}")
 
+    def check_console_admin(self, endpoints):
+        if self.console_user != "admin":
+            # Existing viewer-only demos keep their original account and lifecycle.
+            return
+        auth = (self.console_user, read_text(self.state / "password"))
+        if not auth[1]:
+            raise RuntimeError("Missing generated demo console password")
+        for node, endpoint in endpoints.items():
+            # Both the HTML and the privileged route must enforce authentication.
+            try:
+                self.request(endpoint, "/ui")
+            except urllib.error.HTTPError as error:
+                if error.code != 401:
+                    raise
+            else:
+                raise RuntimeError("Console unexpectedly allows unauthenticated access")
+            if not self.request(endpoint, "/ui", auth=auth):
+                raise RuntimeError("Authenticated console returned an empty page")
+            # A valid empty tuning request against an explicitly nonexistent disk
+            # reaches the admin-only handler but cannot change any disk or state.
+            disk = "demo-admin-probe-" + uuid.uuid4().hex
+            if any(d["id"] == disk for host in self.hosts.values() for d in host["disks"]):
+                raise RuntimeError("Admin probe disk name collision")
+            path = f"/ui/api/disk/{disk}/tune"
+            try:
+                self.request(endpoint, path, "POST", b"{}", content_type="application/json")
+            except urllib.error.HTTPError as error:
+                if error.code != 401:
+                    raise
+            else:
+                raise RuntimeError("Admin endpoint unexpectedly allows unauthenticated access")
+            try:
+                self.request(endpoint, path, "POST", b"{}",
+                             auth=auth, content_type="application/json")
+            except urllib.error.HTTPError as error:
+                if error.code != 404 or b"disk is not configured" not in error.read():
+                    raise RuntimeError(f"Demo console admin authorization failed on {node}") from error
+            else:
+                raise RuntimeError("Admin probe unexpectedly accepted a nonexistent disk")
+        print(f"PASS: generated admin credentials and admin-only authorization on all {len(endpoints)} nodes.",
+              flush=True)
+
     def smoke(self, retain=False):
         leader, endpoints = self.ready()
+        self.check_console_admin(endpoints)
         key = ("welcome-demo-" if retain else "demo-") + uuid.uuid4().hex
         payload = b"Kagi disposable demonstration\n" * 256
         path = "/v1/object/" + key
@@ -440,7 +500,8 @@ class Demo:
 
     def details(self, leader, endpoints):
         print(f"Leader: {leader}; console: {endpoints[leader]}/ui")
-        print(f"Console login: demo (viewer); password file: {self.state / 'password'}")
+        role = "admin" if self.console_user == "admin" else "viewer"
+        print(f"Console login: {self.console_user} ({role}); password file: {self.state / 'password'}")
         print(f"Trust only this demo CA: {self.state / 'ca.pem'}")
         if self.plan is not None:
             print(f"Planner report: {self.state / 'planner.yaml'}; selected plan: {self.state / 'layout.json'}")
