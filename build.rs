@@ -25,6 +25,7 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_HIP").is_some() {
         println!("cargo:rerun-if-env-changed=ROCM_PATH");
         println!("cargo:rerun-if-env-changed=KAGI_HIP_ARCH");
+        println!("cargo:rerun-if-env-changed=KAGI_HIP_DEVICE_LIB_PATH");
         let rocm = std::env::var("ROCM_PATH").unwrap_or_else(|_| "/opt/rocm".into());
         let mut build = cc::Build::new();
         build
@@ -33,11 +34,12 @@ fn main() {
             .files(["hip/erasure.hip.cpp", "hip/montecarlo.hip.cpp"])
             .flag("-O3")
             .flag("-fPIC");
+        if let Ok(path) = std::env::var("KAGI_HIP_DEVICE_LIB_PATH") {
+            build.flag(format!("--rocm-device-lib-path={path}"));
+        }
         if let Ok(arch) = std::env::var("KAGI_HIP_ARCH") {
             for arch in arch.split(',') {
-                assert!(
-                    arch.starts_with("gfx") && arch.bytes().all(|b| b.is_ascii_alphanumeric())
-                );
+                assert!(arch.starts_with("gfx") && arch.bytes().all(|b| b.is_ascii_alphanumeric()));
                 build.flag(format!("--offload-arch={arch}"));
             }
         }
