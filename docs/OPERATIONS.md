@@ -113,3 +113,52 @@ not automatically confer write authorization. Work must still pass runtime
 validation, and leader elections or joint membership transitions may require
 retrying from the current leader. Do not expose a demo's loopback listeners or
 generated credentials to an untrusted network.
+
+## Automatic metadata leader routing
+
+Clients can send native REST object/namespace/volume/metadata requests,
+authenticated console operations, and S3 requests to any configured node. A
+follower forwards one request to its currently known configured Raft leader and
+streams the leader's response back at the original origin. This is transparent
+server-side routing, not a 307 redirect: browser Basic credentials are not sent
+to a different public origin, and S3 SigV4 retains its original signed Host,
+method, path, query and body. The leader runs the ordinary authentication,
+authorization, ACL, WORM and commit checks. Native metadata reads additionally
+confirm a quorum through the existing Raft read barrier; the S3 adapter already
+does this.
+
+Node health, Raft status, telemetry, maintenance/status, decentralized filesystem
+index, local disk controls, monitoring and internal RPCs continue to refer to
+the receiving node. Cluster console status still shows the local role and known
+leader; authenticated changes are accepted from follower consoles.
+
+The forwarding destination is selected from configured host endpoints, not
+client headers or untrusted redirect URLs. Production forwarding verifies TLS
+against the configured cluster CA; loopback HTTP is only available for a
+TLS-disabled development node. A follower never injects its own cluster join
+credential. The S3 listener port is assumed homogeneous across nodes unless
+`s3.peer_endpoints` explicitly maps a configured voter ID to an advertised
+same-host origin, e.g.:
+
+```yaml
+s3:
+  listen: "0.0.0.0:7500"
+  peer_endpoints:
+    host-b1: "https://host-b1.example.net:17500"
+  # Keep existing max_object_bytes and credentials settings.
+```
+
+Every S3-serving voter must configure its listener and equivalent access-key
+permissions; console admin/viewer credentials must likewise be provisioned
+consistently on nodes. The receiving follower forwards only one hop. No known
+leader, an election, a stale route into another follower, a failed quorum
+barrier, or an unreachable leader returns 503 with Retry-After. Client-side
+retry is appropriate after checking whether a potentially non-idempotent write
+committed; the server does not replay a request with an uncertain outcome.
+
+Forwarding has a 3-second connect timeout, 120-second request deadline and
+16 concurrent slots per node; native and console transfer limits are enforced
+and S3 wire bodies have bounded framing overhead on top of the configured
+decoded size. The receiver rejects paths that cannot be represented without URL
+normalization and advertised HTTP request trailers (S3 aws-chunked framing is
+preserved as the body). Local-node RPCs cannot enter a forwarding loop.

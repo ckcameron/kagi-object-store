@@ -15,7 +15,8 @@ const KagiClusterConsole = (() => {
       ? Object.keys(fromMembership) : asArray(snapshot?.raft?.voters);
   };
   const mayMutate = snapshot => snapshot?.can_admin === true &&
-    getRole(snapshot) === 'leader' && snapshot.raft?.leader === snapshot.raft?.node_id &&
+    Boolean(snapshot.raft?.leader) && (getRole(snapshot) === 'follower' ||
+    (getRole(snapshot) === 'leader' && snapshot.raft?.leader === snapshot.raft?.node_id)) &&
     snapshot.raft?.joint !== true;
   const capacityBytes = (value, unit) => {
     const amount = Number(value);
@@ -112,7 +113,7 @@ const KagiClusterConsole = (() => {
     if (stale || !snapshot) return 'Cluster status unavailable. Refresh before changing anything.';
     if (snapshot.can_admin !== true) return 'Administrator login required. This console account is read-only.';
     if (snapshot.raft?.joint === true) return 'A joint-consensus membership transition is active. Wait for it to finish.';
-    if (!mayMutate(snapshot)) return 'Open the leader’s console (' + label(snapshot.raft?.leader) + ') for mutations.';
+    if (!mayMutate(snapshot)) return 'Wait for an elected Raft leader before submitting mutations.';
     if (busy) return 'Wait for the current request to finish.';
     return '';
   }

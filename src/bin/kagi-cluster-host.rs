@@ -23,6 +23,8 @@ mod erasure;
 mod filesystem;
 #[path = "../identity.rs"]
 mod identity;
+#[path = "../leader_routing.rs"]
+mod leader_routing;
 #[path = "../maintenance.rs"]
 mod maintenance;
 #[path = "../monitoring.rs"]
@@ -707,6 +709,10 @@ fn request_authorized(c: &ClusterConfig, h: &axum::http::HeaderMap) -> bool {
 }
 
 fn http_client(c: &NodeConfig) -> Result<reqwest::Client> {
+    build_http_client(c, true)
+}
+
+fn build_http_client(c: &NodeConfig, internal: bool) -> Result<reqwest::Client> {
     tls::install_pq_provider()?;
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
@@ -714,9 +720,19 @@ fn http_client(c: &NodeConfig) -> Result<reqwest::Client> {
         reqwest::header::HeaderValue::from_str(&c.join_key_b64)?,
     );
     let mut b = reqwest::Client::builder()
-        .default_headers(headers)
         .redirect(reqwest::redirect::Policy::none())
         .https_only(c.tls.is_some());
+    if internal {
+        b = b.default_headers(headers);
+    } else {
+        // Preserve the original signed Host, avoid external proxy servers and
+        // never introduce the cluster's private admission credential.
+        b = b
+            .no_proxy()
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .connect_timeout(std::time::Duration::from_secs(3));
+    }
     if let Some(t) = &c.tls {
         b = b
             .min_tls_version(if t.allow_tls12 {
@@ -731,6 +747,9 @@ fn http_client(c: &NodeConfig) -> Result<reqwest::Client> {
         let mut pem = fs::read(&t.cert)?;
         pem.extend_from_slice(&fs::read(&t.key)?);
         let id = reqwest::Identity::from_pem(&pem)?;
+        if !internal {
+            b = b.tls_built_in_root_certs(false);
+        }
         b = b.add_root_certificate(ca).identity(id);
     }
     Ok(b.build()?)
@@ -796,6 +815,8 @@ struct V6State {
     telemetry: telemetry::TelemetryStore,
     tasks: console_ops::TaskTracker,
     management_lock: Arc<tokio::sync::Mutex<()>>,
+    routing_client: reqwest::Client,
+    routing_admission: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Serialize)]
@@ -4458,6 +4479,8 @@ async fn main() -> Result<()> {
         telemetry,
         tasks: console_ops::TaskTracker::default(),
         management_lock: Arc::new(tokio::sync::Mutex::new(())),
+        routing_client: build_http_client(&cfg, false)?,
+        routing_admission: Arc::new(tokio::sync::Semaphore::new(16)),
     };
     // Local administrative CLI object operations use the same configured rules.
     let cli_access = match &cli.command {
@@ -4703,9 +4726,17 @@ async fn main() -> Result<()> {
                 .route("/v1/repair/*key", put(user_repair))
                 .route("/v1/scrub/*key", get(user_scrub))
                 .with_state(v6.clone());
-            let app = public.merge(maintenance).merge(internal_router(st)).layer(
-                axum::middleware::from_fn_with_state(v6.clone(), runtime_security::gate),
-            );
+            let app = public
+                .merge(maintenance)
+                .merge(internal_router(st))
+                .layer(axum::middleware::from_fn_with_state(
+                    v6.clone(),
+                    leader_routing::middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    v6.clone(),
+                    runtime_security::gate,
+                ));
             webui::append_log(
                 &cfg.web_console.log_path,
                 &cfg.local_host,

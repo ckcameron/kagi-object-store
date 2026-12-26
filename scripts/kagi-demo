@@ -506,7 +506,10 @@ class Demo:
         if not self.s3_enabled:
             return leader, endpoints
         self.check_curl()
-        leader, endpoints, endpoint = self.s3_create_bucket(leader, endpoints)
+        leader, endpoints, leader_endpoint = self.s3_create_bucket(leader, endpoints)
+        s3_endpoints = self.endpoints(S3_PORT, allow_missing=True)
+        follower = next(node for node in s3_endpoints if node != leader)
+        endpoint = s3_endpoints[follower]
         # The S3 listener must reject unsigned access, unlike the trusted native ACL interface.
         try:
             self.request(endpoint, "/", timeout=10)
@@ -521,13 +524,13 @@ class Demo:
         code, _ = self.s3_request(endpoint, path, "PUT", payload)
         if code != 200:
             raise RuntimeError(f"Authenticated S3 PUT failed: HTTP {code}")
-        code, retrieved = self.s3_request(endpoint, path)
-        if code != 200 or retrieved != payload:
+        code, retrieved = self.s3_request(leader_endpoint, path)
+        if code != 200 or retrieved != payload or self.s3_request(endpoint, path) != (200, payload):
             raise RuntimeError(f"Authenticated S3 GET failed or differed: HTTP {code}")
         code, _ = self.s3_request(endpoint, path, "DELETE")
         if code != 204 or self.s3_request(endpoint, path)[0] != 404:
             raise RuntimeError(f"Authenticated S3 DELETE/404 failed: HTTP {code}")
-        print("PASS: SigV4-authenticated S3 bucket and object PUT/GET/DELETE; unsigned request rejected.", flush=True)
+        print("PASS: original SigV4-authenticated S3 PUT/GET/DELETE through follower; leader readback; unsigned request rejected.", flush=True)
         return leader, endpoints
 
     def ready(self, require_all=True, timeout=None):
@@ -779,11 +782,13 @@ class Demo:
         leader, endpoints = self.ready()
         self.check_console_admin(endpoints)
         leader, endpoints = self.s3_smoke(leader, endpoints)
+        follower = next(node for node in endpoints if node != leader)
+        follower_endpoint = endpoints[follower]
         key = ("welcome-demo-" if retain else "demo-") + uuid.uuid4().hex
         payload = b"Kagi disposable demonstration\n" * 256
         path = "/v1/object/" + key
         before = json.loads(self.request(endpoints[leader], "/v1/raft/status"))["commit_index"]
-        manifest = json.loads(self.request(endpoints[leader], path, "PUT", payload))
+        manifest = json.loads(self.request(follower_endpoint, path, "PUT", payload))
         after = json.loads(self.request(endpoints[leader], "/v1/raft/status"))
         if after["commit_index"] <= before or after["last_applied"] <= before:
             raise RuntimeError("Native PUT did not advance the committed and applied metadata index")
@@ -807,10 +812,12 @@ class Demo:
                     raise RuntimeError("Stored fragments differ from their planned destinations")
         if self.request(endpoints[leader], path) != payload:
             raise RuntimeError("Retrieved object differs from the original bytes")
-        self.check_console_objects(endpoints[leader], key, payload)
-        self.check_cluster_management(endpoints[leader], leader, key, payload)
+        if self.request(follower_endpoint, path) != payload:
+            raise RuntimeError("Follower did not route the object read to the leader")
+        self.check_console_objects(follower_endpoint, key, payload)
+        self.check_cluster_management(follower_endpoint, leader, key, payload)
         if not retain:
-            self.request(endpoints[leader], path, "DELETE")
+            self.request(follower_endpoint, path, "DELETE")
             try:
                 self.request(endpoints[leader], path)
             except urllib.error.HTTPError as error:
@@ -821,7 +828,7 @@ class Demo:
         if retain:
             write_json(self.state / "welcome-object.json", {"key": key})
         print(f"PASS: {len(endpoints)}-node Raft; {protection['type']} {expected}, "
-              f"{chunk_count} fragments; PUT/GET byte comparison and "
+              f"{chunk_count} fragments; follower-routed PUT/GET byte comparison and "
               f"{'retained example object' if retain else 'DELETE/404'} ({len(payload)} bytes).",
               flush=True)
         return leader, endpoints
