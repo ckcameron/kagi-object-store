@@ -508,7 +508,10 @@ class Demo:
         self.check_curl()
         leader, endpoints, leader_endpoint = self.s3_create_bucket(leader, endpoints)
         s3_endpoints = self.endpoints(S3_PORT, allow_missing=True)
-        follower = next(node for node in s3_endpoints if node != leader)
+        follower = next((node for node in endpoints
+                         if node != leader and node in s3_endpoints), None)
+        if follower is None:
+            raise RuntimeError("No reachable nonleader S3 endpoint for the follower-routing smoke test")
         endpoint = s3_endpoints[follower]
         # The S3 listener must reject unsigned access, unlike the trusted native ACL interface.
         try:
