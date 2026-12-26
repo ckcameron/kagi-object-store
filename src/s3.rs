@@ -13,6 +13,9 @@ use std::collections::BTreeSet;
 pub struct Config {
     /// Separate S3 socket; disabled when omitted. TLS uses the node certificate.
     pub listen: String,
+    /// Optional advertised S3 origin for peers with different listener ports.
+    #[serde(default)]
+    pub peer_endpoints: BTreeMap<String, String>,
     /// Hard memory bound for a single object, part, or completed upload.
     #[serde(default = "max_object")]
     pub max_object_bytes: usize,
@@ -200,6 +203,8 @@ pub fn router(state: V6State, config: Config) -> Result<Router> {
             "S3 credentials require explicit bucket allowlists"
         );
     }
+    let routing_state = state.clone();
+    let routing_config = config.clone();
     let mut builder = s3s::service::S3ServiceBuilder::new(Adapter {
         state,
         config: config.clone(),
@@ -211,10 +216,19 @@ pub fn router(state: V6State, config: Config) -> Result<Router> {
         Router::new().fallback(move |request: axum::extract::Request| {
             let service = service.clone();
             let admission = admission.clone();
+            let routing_state = routing_state.clone();
+            let routing_config = routing_config.clone();
             async move {
                 let Ok(_permit) = admission.try_acquire_owned() else {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 };
+                let request =
+                    match leader_routing::route(&routing_state, request, Some(&routing_config))
+                        .await
+                    {
+                        Ok(request) => request,
+                        Err(response) => return *response,
+                    };
                 let request = request.map(s3s::Body::http_body_unsync);
                 match service.call(request).await {
                     Ok(response) => response.map(axum::body::Body::new),
@@ -1406,6 +1420,7 @@ mod tests {
         state.data.cfg = Arc::new(cfg);
         let config = Config {
             listen: "127.0.0.1:0".into(),
+            peer_endpoints: BTreeMap::new(),
             max_object_bytes: 8 * 1024 * 1024,
             credentials: BTreeMap::from([(
                 "test".into(),
@@ -1429,7 +1444,7 @@ mod tests {
         .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = router(state.clone(), config).unwrap();
+        let app = router(state.clone(), config.clone()).unwrap();
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
@@ -1438,7 +1453,62 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(signed(&base, "PUT", "/forbidden", b"").await.0, 403);
-        assert_eq!(signed(&base, "PUT", "/allowed", b"").await.0, 200);
+        // The follower endpoint has a different signed Host/port. A client
+        // must not redirect or re-sign: its original SigV4 request reaches
+        // and is authenticated by the real S3 service on the leader.
+        let (mut follower, follower_root) = crate::security_integration_tests::fixture().await;
+        leader_routing::configure_follower(&mut follower, &base).await;
+        let mut follower_config = config.clone();
+        follower_config
+            .peer_endpoints
+            .insert("routing-leader".into(), base.clone());
+        let follower_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let follower_base = format!("http://{}", follower_listener.local_addr().unwrap());
+        let follower_app = router(follower.clone(), follower_config).unwrap();
+        let follower_server = tokio::spawn(async move {
+            axum::serve(follower_listener, follower_app).await.unwrap();
+        });
+        assert_eq!(
+            reqwest::get(format!("{follower_base}/"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            signed(&follower_base, "PUT", "/forbidden", b"").await.0,
+            403
+        );
+        assert_eq!(signed(&follower_base, "PUT", "/allowed", b"").await.0, 200);
+        assert_eq!(
+            signed(
+                &follower_base,
+                "PUT",
+                "/allowed/forwarded%2Bkey",
+                b"forwarded"
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            signed(&base, "GET", "/allowed/forwarded%2Bkey", b"").await,
+            (200, "forwarded".into())
+        );
+        assert_eq!(
+            signed(&follower_base, "GET", "/allowed/forwarded%2Bkey", b"").await,
+            (200, "forwarded".into())
+        );
+        assert_eq!(
+            signed(&follower_base, "DELETE", "/allowed/forwarded%2Bkey", b"")
+                .await
+                .0,
+            204
+        );
+        follower_server.abort();
+        drop(follower);
+        fs::remove_dir_all(follower_root).unwrap();
+
         assert_eq!(
             signed(&base, "PUT", "/allowed/a%2Bb%20%25/x", b"hello")
                 .await

@@ -276,23 +276,51 @@ class DemoTest(unittest.TestCase):
     def test_s3_smoke_uses_recovered_leader_and_does_not_retry_object_put(self):
         example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
         native = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
-        s3 = "https://127.0.0.1:12348"
-        denied = urllib.error.HTTPError(s3, 403, "unsigned", {}, None)
+        s3 = {"node1": "https://127.0.0.1:12347", "node2": "https://127.0.0.1:12348"}
+        follower, recovered_leader = s3["node1"], s3["node2"]
+        payload = b"Kagi authenticated S3 demo\n"
+        denied = urllib.error.HTTPError(follower, 403, "unsigned", {}, None)
         with patch.object(example, "check_curl"), \
-             patch.object(example, "s3_create_bucket", return_value=("node2", native, s3)), \
-             patch.object(example, "request", side_effect=denied), \
-             patch.object(example, "s3_request", side_effect=[(200, b""), (200, b"Kagi authenticated S3 demo\n"),
+             patch.object(example, "s3_create_bucket", return_value=("node2", native, recovered_leader)), \
+             patch.object(example, "endpoints", return_value=s3) as published, \
+             patch.object(example, "request", side_effect=denied) as unsigned, \
+             patch.object(example, "s3_request", side_effect=[(200, b""), (200, payload), (200, payload),
                                                               (204, b""), (404, b"")]) as signed:
-            # Endpoint is returned by the bucket setup, independent of the native URL.
+            # The recovered leader is used for authoritative readback, but
+            # the original signed PUT/GET/DELETE deliberately use the follower.
             self.assertEqual(example.s3_smoke("node1", native), ("node2", native))
-            self.assertTrue(all(call.args[0] == s3 for call in signed.call_args_list))
+            published.assert_called_once_with(demo.S3_PORT, allow_missing=True)
+            unsigned.assert_called_once_with(follower, "/", timeout=10)
+            self.assertEqual([call.args[0] for call in signed.call_args_list],
+                             [follower, recovered_leader, follower, follower, follower])
+            path = signed.call_args_list[0].args[1]
+            self.assertTrue(path.startswith("/kagi-demo/smoke-"))
+            self.assertEqual([call.args[1] for call in signed.call_args_list], [path] * 5)
+            self.assertEqual(signed.call_args_list[0].args, (follower, path, "PUT", payload))
+            self.assertEqual(signed.call_args_list[3].args, (follower, path, "DELETE"))
         with patch.object(example, "check_curl"), \
-             patch.object(example, "s3_create_bucket", return_value=("node2", native, s3)), \
+             patch.object(example, "s3_create_bucket", return_value=("node2", native, recovered_leader)), \
+             patch.object(example, "endpoints", return_value=s3), \
              patch.object(example, "request", side_effect=denied), \
              patch.object(example, "s3_request", return_value=(503, b"")) as signed:
             with self.assertRaisesRegex(RuntimeError, "Authenticated S3 PUT failed: HTTP 503"):
                 example.s3_smoke("node1", native)
             signed.assert_called_once()
+            self.assertEqual(signed.call_args.args[0], follower)
+
+    def test_s3_smoke_requires_published_follower(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        native = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        leader_endpoint = "https://127.0.0.1:12348"
+        with patch.object(example, "check_curl"), \
+             patch.object(example, "s3_create_bucket", return_value=("node2", native, leader_endpoint)), \
+             patch.object(example, "endpoints", return_value={"node2": leader_endpoint}), \
+             patch.object(example, "request") as unsigned, \
+             patch.object(example, "s3_request") as signed:
+            with self.assertRaisesRegex(RuntimeError, "No reachable nonleader S3 endpoint"):
+                example.s3_smoke("node1", native)
+            unsigned.assert_not_called()
+            signed.assert_not_called()
 
     def test_s3_bucket_retry_deadline(self):
         example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)

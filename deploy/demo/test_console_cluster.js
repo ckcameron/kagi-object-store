@@ -10,12 +10,14 @@ test('capacity uses safe whole byte arithmetic, with bounded input', () => {
     assert.throws(()=>capacityBytes(n,unit));
 });
 
-test('mutations require the authenticated local leader, not viewer/follower/joint state', () => {
+test('mutations require admin and a known leader; followers forward, elections and joint state do not', () => {
   const data = {can_admin:true,raft:{node_id:'one',role:'leader',leader:'one',joint:false}};
   assert.equal(mayMutate(data),true);
   assert.equal(mayMutate({...data,can_admin:false}),false);
-  assert.equal(mayMutate({...data,raft:{...data.raft,role:'follower'}}),false);
+  assert.equal(mayMutate({...data,raft:{...data.raft,role:'follower',leader:'two'}}),true);
   assert.equal(mayMutate({...data,raft:{...data.raft,leader:'two'}}),false);
+  assert.equal(mayMutate({...data,raft:{...data.raft,role:'candidate'}}),false);
+  assert.equal(mayMutate({...data,raft:{...data.raft,role:'follower',leader:null}}),false);
   assert.equal(mayMutate({...data,raft:{...data.raft,joint:true}}),false);
 });
 

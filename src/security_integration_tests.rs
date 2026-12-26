@@ -78,6 +78,14 @@ pub(crate) async fn fixture() -> (V6State, PathBuf) {
         telemetry: telemetry::TelemetryStore::new(cfg.telemetry.clone()),
         tasks: console_ops::TaskTracker::default(),
         management_lock: Arc::new(tokio::sync::Mutex::new(())),
+        routing_client: reqwest::Client::builder()
+            .no_proxy()
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
+        routing_admission: Arc::new(tokio::sync::Semaphore::new(16)),
         node_config: Arc::new(cfg),
     };
     (st, root)

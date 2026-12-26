@@ -384,7 +384,7 @@ canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;borde
 <section data-page="objects">
   <div class="card">
     <h2>Object operations</h2>
-    <p class="muted">Open the elected Raft leader's console for PUT, GET and DELETE. Writes require an administrator account with the object's native ACL permissions. Transfers are limited to 16 MiB in the browser; use the native client for larger objects.</p>
+    <p class="muted">PUT, GET and DELETE are routed to the elected Raft leader from this console. Writes require an administrator account with the object's native ACL permissions. Transfers are limited to 16 MiB in the browser; use the native client for larger objects.</p>
     <div class="row"><input id="operationKey" class="grow" placeholder="Object key, e.g. demo/example.txt" aria-label="Object key"><input id="uploadFile" type="file" aria-label="Object file"></div>
     <div class="row"><button id="putObject">PUT file (admin)</button><button id="getObject">GET / download</button><button id="deleteObject">DELETE (admin)</button></div>
     <p class="muted">PUT inherits the bucket's WORM default and creates a version. DELETE creates a logical delete marker, not a version purge or governance bypass.</p>
