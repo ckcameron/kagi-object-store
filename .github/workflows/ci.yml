@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test console browser helpers
-        run: node --test deploy/demo/test_console_cluster.js deploy/demo/test_console_objects.js
+        run: node --test deploy/demo/test_console_cluster.js deploy/demo/test_console_objects.js deploy/demo/test_console_connectivity.js
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

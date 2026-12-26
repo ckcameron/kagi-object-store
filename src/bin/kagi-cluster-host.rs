@@ -3726,8 +3726,10 @@ async fn ui_summary(State(st): State<V6State>, headers: axum::http::HeaderMap) -
 
 #[derive(Debug, Deserialize, Default)]
 struct TelemetryQuery {
+    // URL form deserialization does not support u128. Epoch milliseconds fit u64;
+    // convert only at the boundary to the internal telemetry timestamp representation.
     #[serde(default)]
-    after_ms: u128,
+    after_ms: u64,
 }
 
 /// Periodically sample kernel/device/network state. Sampling stays off the request path so
@@ -3757,7 +3759,7 @@ async fn internal_ui_telemetry(
     }
     Json(serde_json::json!({
         "node": st.data.local_host,
-        "samples": st.telemetry.history(query.after_ms),
+        "samples": st.telemetry.history(u128::from(query.after_ms)),
         "erasure_acceleration": st.data.erasure.acceleration_status(),
         "erasure_metrics": st.data.erasure.metrics_snapshot()
     }))
@@ -3777,32 +3779,42 @@ async fn ui_telemetry(
 
     let mut nodes = vec![serde_json::json!({
         "node": st.data.local_host,
-        "samples": st.telemetry.history(query.after_ms),
+        "samples": st.telemetry.history(u128::from(query.after_ms)),
         "erasure_acceleration": st.data.erasure.acceleration_status(),
         "erasure_metrics": st.data.erasure.metrics_snapshot()
     })];
 
     if let Some(identity) = st.data.pq_identity.as_ref() {
-        for peer in &st.data.cfg.hosts {
-            if peer.id == st.data.local_host {
-                continue;
-            }
+        use futures_util::StreamExt;
+        let st = &st;
+        let after_ms = query.after_ms;
+        let mut results = futures_util::stream::iter(
+            st.data
+                .cfg
+                .hosts
+                .iter()
+                .filter(|peer| peer.id != st.data.local_host),
+        )
+        .map(|peer| async move {
             let path = "/internal/v1/ui/telemetry";
-            let Ok(auth) = pq::signed_headers(identity, "GET", path, &[]) else {
-                continue;
-            };
+            let auth = pq::signed_headers(identity, "GET", path, &[]).ok()?;
             let url = format!("{}{}", peer.endpoint.trim_end_matches('/'), path);
             let request = st
                 .data
                 .client
                 .get(url)
-                .query(&[("after_ms", query.after_ms.to_string())]);
-            if let Ok(response) = pq::apply_headers(request, auth).send().await {
-                if response.status().is_success() {
-                    if let Ok(value) = response.json::<serde_json::Value>().await {
-                        nodes.push(value);
-                    }
-                }
+                .query(&[("after_ms", after_ms.to_string())])
+                .timeout(std::time::Duration::from_secs(3));
+            let response = pq::apply_headers(request, auth).send().await.ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            response.json::<serde_json::Value>().await.ok()
+        })
+        .buffer_unordered(8);
+        while let Some(value) = results.next().await {
+            if let Some(value) = value {
+                nodes.push(value);
             }
         }
     }
@@ -4274,34 +4286,43 @@ async fn ui_logs(
     let mut lines = webui::tail_log(&st.web_console.log_path, st.web_console.max_log_lines);
     if q.scope == "cluster" {
         if let Some(id) = st.data.pq_identity.as_ref() {
-            for h in &st.data.cfg.hosts {
-                if h.id == st.data.local_host {
-                    continue;
-                }
+            use futures_util::StreamExt;
+            let st = &st;
+            let mut results = futures_util::stream::iter(
+                st.data
+                    .cfg
+                    .hosts
+                    .iter()
+                    .filter(|host| host.id != st.data.local_host),
+            )
+            .map(|host| async move {
                 let path = "/internal/v1/ui/logs";
-                if let Ok(auth) = pq::signed_headers(id, "GET", path, &[]) {
-                    if let Ok(r) = pq::apply_headers(
-                        st.data
-                            .client
-                            .get(format!("{}{}", h.endpoint.trim_end_matches('/'), path)),
-                        auth,
-                    )
-                    .send()
-                    .await
-                    {
-                        if let Ok(v) = r.json::<serde_json::Value>().await {
-                            if let Some(a) = v["lines"].as_array() {
-                                for l in a {
-                                    if let Some(x) = l.as_str() {
-                                        lines.push(x.into())
-                                    }
-                                }
-                            }
-                        }
+                let auth = pq::signed_headers(id, "GET", path, &[]).ok()?;
+                let request = st
+                    .data
+                    .client
+                    .get(format!("{}{}", host.endpoint.trim_end_matches('/'), path))
+                    .timeout(std::time::Duration::from_secs(3));
+                let response = pq::apply_headers(request, auth).send().await.ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                response.json::<serde_json::Value>().await.ok()
+            })
+            .buffer_unordered(8);
+            while let Some(value) = results.next().await {
+                if let Some(value) = value {
+                    if let Some(peer_lines) = value["lines"].as_array() {
+                        lines.extend(
+                            peer_lines
+                                .iter()
+                                .filter_map(|line| line.as_str().map(str::to_owned)),
+                        );
                     }
                 }
             }
         }
+
         lines.sort();
         if lines.len() > st.web_console.max_log_lines {
             lines.drain(0..lines.len() - st.web_console.max_log_lines);
@@ -5044,5 +5065,77 @@ mod documented_config_tests {
 
         config.cluster.hosts[0].rack = Some("different-rack".into());
         assert!(apply_placement_plan(&mut config.cluster, plan, &empty).is_err());
+    }
+}
+
+#[cfg(test)]
+mod console_telemetry_query_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn telemetry_http_query_accepts_epoch_millis_and_checks_wire_bounds() {
+        let (mut st, root) = crate::security_integration_tests::fixture().await;
+        // The query test exercises the actual handler with local telemetry only;
+        // never attempt to contact the example topology's configured peers.
+        st.data.pq_identity = None;
+        let app = Router::new()
+            .route("/ui/api/telemetry", get(ui_telemetry))
+            .route("/internal/v1/ui/telemetry", get(internal_ui_telemetry))
+            .with_state(st);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+        for (query, expected) in [
+            ("", 0),
+            ("?after_ms=1798243200000", 1_798_243_200_000),
+            ("?after_ms=18446744073709551615", u64::MAX),
+        ] {
+            let response = client
+                .get(format!("{base}/ui/api/telemetry{query}"))
+                .basic_auth("viewer", Some("test-only-password"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{query}");
+            let body: serde_json::Value = response.json().await.unwrap();
+            assert_eq!(body["after_ms"].as_u64(), Some(expected));
+        }
+        for query in [
+            "?after_ms=-1",
+            "?after_ms=18446744073709551616",
+            "?after_ms=not-a-timestamp",
+            "?after_ms=1.5",
+        ] {
+            for endpoint in ["/ui/api/telemetry", "/internal/v1/ui/telemetry"] {
+                assert_eq!(
+                    client
+                        .get(format!("{base}{endpoint}{query}"))
+                        .basic_auth("viewer", Some("test-only-password"))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::BAD_REQUEST,
+                    "{endpoint}{query}"
+                );
+            }
+        }
+        // A valid internal query reaches the authorization boundary instead of
+        // failing query extraction; unsigned peer requests remain unauthorized.
+        assert_eq!(
+            client
+                .get(format!(
+                    "{base}/internal/v1/ui/telemetry?after_ms=1798243200000"
+                ))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        server.abort();
+        let _ = server.await;
+        fs::remove_dir_all(root).unwrap();
     }
 }

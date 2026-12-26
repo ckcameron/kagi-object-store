@@ -330,10 +330,11 @@ canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;borde
 <header>
   <div class="brand">KAGI</div>
   <div><b>Distributed Object Storage Console</b><div id="node" class="sub">loading…</div></div>
-  <div style="margin-left:auto" id="status" class="badge">connecting</div>
+  <div style="margin-left:auto"><div id="status" class="badge" role="status" aria-live="polite">connecting</div><div id="connectionDetail" class="muted" role="status"></div></div>
 </header>
 <div id="protectionWarning" class="protection-warning" role="status" hidden></div>
 </div>
+<noscript><p class="alert">This console requires JavaScript. Enable it and reload the page.</p></noscript>
 <main>
 <div class="tabs">
   <button class="tab active" data-tab="overview">Overview</button>
@@ -416,7 +417,7 @@ canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;borde
 
 <section data-page="security">
   <div class="card"><h2>Security and integrity findings</h2><button id="refreshAudit">Refresh</button><pre id="auditFindings"></pre></div>
-  <div class="card"><h2>Live node events</h2><pre id="securityEvents"></pre></div>
+  <div class="card"><h2>Live node events</h2><p id="eventsConnection" class="muted" role="status">Not connected.</p><pre id="securityEvents"></pre></div>
 </section>
 "###,
     include_str!("webui_cluster.html"),
@@ -424,11 +425,14 @@ canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;borde
 </main>
 
 <script>
+"###,
+    include_str!("webui_client.js"),
+    r###"
 const q=s=>document.querySelector(s);
 const fmt=n=>new Intl.NumberFormat().format(n||0);
 const bytes=n=>{let x=Number(n||0),u=['B','KiB','MiB','GiB','TiB','PiB'],i=0;while(x>=1024&&i<u.length-1){x/=1024;i++}return x.toFixed(i?1:0)+' '+u[i]};
 const rate=n=>bytes(n)+'/s';
-async function api(p,o){let r=await fetch(p,{credentials:'same-origin',redirect:'error',cache:'no-store',...o});if(!r.ok)throw new Error('HTTP '+r.status+': '+(await r.text()).slice(0,2000));let t=await r.text();return t?JSON.parse(t):null}
+async function api(p,o){return KagiConsoleTransport.request(p,o,async r=>{let t=await r.text();return t?JSON.parse(t):null})}
 
 let displayedProtectionWarnings;
 function showProtectionWarnings(protection){
@@ -445,15 +449,14 @@ function showProtectionWarnings(protection){
   }));
 }
 
-async function checkProtection(){
-  try{showProtectionWarnings((await api('/v1/monitor/status')).protection)}catch{}
-}
-
-async function overview(){
+const overview=KagiConsoleTransport.singleFlight(async function(){
   try{
     let d=await api('/ui/api/summary'),t=d.local.telemetry||{};
     q('#node').textContent=d.local.node_id+' · '+d.local.role+' · '+d.local.site+'/'+d.local.rack;
+    showProtectionWarnings(d.protection);
     q('#status').textContent='online';
+    q('#connectionDetail').textContent='';
+    startEventStream();
     q('#kpis').innerHTML=[
       ['Objects',fmt(d.cluster.objects)],['Logical data',bytes(d.cluster.logical_bytes)],
       ['Physical data',bytes(d.cluster.physical_bytes)],['Capacity',bytes(d.cluster.capacity_bytes)],
@@ -475,8 +478,8 @@ async function overview(){
       table.append(tr);
     }
     q('#nodes').replaceChildren(table);
-  }catch(e){q('#status').textContent='error'}
-}
+  }catch(e){q('#status').textContent='offline / stale';q('#connectionDetail').textContent=e.message}
+});
 
 function latestSamples(data){
   return data.nodes.map(node=>({node:node.node,samples:node.samples||[],sample:(node.samples||[]).at(-1)})).filter(x=>x.sample);
@@ -533,10 +536,10 @@ function drawPerf(data){
 
 async function tuneDisk(node,disk,body){
   if(node!==q('#node').textContent.split(' · ')[0]){alert('Disk controls are available on the node that owns the disk.');return}
-  try{await api('/ui/api/disk/'+encodeURIComponent(disk)+'/tune',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});performance()}catch(e){alert(e.message)}
+  try{await api('/ui/api/disk/'+encodeURIComponent(disk)+'/tune',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});refreshPerformance()}catch(e){alert(e.message)}
 }
 
-async function performance(){
+const refreshPerformance=KagiConsoleTransport.singleFlight(async function(){
   let windowMs=Number(q('#perfWindow').value),after=Date.now()-windowMs;
   try{
     let d=await api('/ui/api/telemetry?after_ms='+after),rows=groupedRows(latestSamples(d),q('#perfGroup').value);
@@ -561,7 +564,7 @@ async function performance(){
     q('#perfTable').replaceChildren(consoleTable(['Scope','Read','Write','IOPS','Queue','Latency','Network RX/TX','Disk controls'],tableRows));
     drawPerf(d);
   }catch(e){q('#perfTable').textContent=e.message}
-}
+});
 
 // The explorer uses textContent and DOM nodes for attacker-controlled object keys and bucket names.
 function consoleTable(columns,rows){
@@ -628,10 +631,9 @@ async function objectOperation(method){
     // Do not follow redirects with cached HTTP authentication or submit caller-controlled identity headers.
     const opts={method,credentials:'same-origin',redirect:'error',cache:'no-store'};
     if(method==='PUT'){opts.headers={'content-type':'application/octet-stream'};opts.body=file}
-    const response=await fetch(path,opts);
-    if(!response.ok)throw new Error('HTTP '+response.status+': '+(await response.text()).slice(0,2000));
+    const data=await KagiConsoleTransport.request(path,{...opts,timeoutMs:60000},response=>method==='GET'?response.blob():response.text());
     if(method==='GET'){
-      const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');
+      const blob=data,url=URL.createObjectURL(blob),link=document.createElement('a');
       link.href=url;link.download=key.split('/').filter(Boolean).at(-1)||'object.bin';
       document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
       status.textContent='GET '+key+': '+bytes(blob.size)+' downloaded.';
@@ -725,28 +727,41 @@ async function saveBucket(){
   }catch(e){status.textContent=e.message}
   finally{button.disabled=false}
 }
-async function logs(){let d=await api('/ui/api/logs?scope='+q('#logScope').value);q('#logs').textContent=d.lines.join('\n')}
+const logs=KagiConsoleTransport.singleFlight(async function(){try{let d=await api('/ui/api/logs?scope='+q('#logScope').value);q('#logs').textContent=d.lines.join('\n')}catch(e){q('#logs').textContent=e.message}});
 async function securityAudit(){try{const d=await api('/v1/monitor/audit');q('#auditFindings').textContent=d.findings.map(f=>f.severity.toUpperCase()+' · '+f.resource+' · '+f.message+'\n'+f.recommendation).join('\n\n')}catch(e){q('#auditFindings').textContent=e.message}}
 
 q('#refreshAudit').addEventListener('click',securityAudit);
-q('#refreshPerf').addEventListener('click',performance);
-q('#perfGroup').addEventListener('change',performance);
-q('#perfWindow').addEventListener('change',performance);
-const eventSource=new EventSource('/v1/monitor/stream');
-eventSource.addEventListener('kagi',e=>{
-  const d=JSON.parse(e.data),el=q('#securityEvents');
-  el.textContent=(el.textContent+'\n'+d.severity+' '+d.category+' '+d.resource+' '+d.message).split('\n').slice(-100).join('\n');
-  if(['warning','error','critical'].includes(d.severity)){
-    const alerts=q('#perfAlerts'),item=document.createElement('div');
-    if(alerts.classList.contains('muted')){alerts.classList.remove('muted');alerts.textContent=''}
-    item.className='alert';
-    item.textContent=d.severity.toUpperCase()+' · '+d.category+' · '+d.resource+' · '+d.message;
-    alerts.prepend(item);
-    if(alerts.childElementCount>100)alerts.lastElementChild.remove();
-  }
-});
-eventSource.addEventListener('gap',e=>{q('#securityEvents').textContent+='\nEvent gap: '+e.data});
-document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('section[data-page]').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.querySelector('[data-page="'+b.dataset.tab+'"]').classList.add('active');if(b.dataset.tab==='performance')performance();if(b.dataset.tab==='objects')objects();if(b.dataset.tab==='buckets')buckets();if(b.dataset.tab==='logs')logs();if(b.dataset.tab==='security')securityAudit()}));
+q('#refreshPerf').addEventListener('click',refreshPerformance);
+q('#perfGroup').addEventListener('change',refreshPerformance);
+q('#perfWindow').addEventListener('change',refreshPerformance);
+let eventStreamStarted=false;
+function startEventStream(){
+  if(eventStreamStarted)return;
+  eventStreamStarted=true;
+  const status=q('#eventsConnection');
+  if(typeof EventSource!=='function'){status.textContent='Live event streaming is unavailable in this browser.';return}
+  try{
+    const eventSource=new EventSource('/v1/monitor/stream');
+    status.textContent='Connecting to live events…';
+    eventSource.addEventListener('open',()=>{status.textContent='Live events connected.'});
+    eventSource.addEventListener('error',()=>{status.textContent='Live events unavailable; browser will reconnect.'});
+    eventSource.addEventListener('kagi',e=>{
+      let d;try{d=JSON.parse(e.data)}catch{status.textContent='Invalid live event received.';return}
+      const el=q('#securityEvents');
+      el.textContent=(el.textContent+'\n'+d.severity+' '+d.category+' '+d.resource+' '+d.message).split('\n').slice(-100).join('\n');
+      if(['warning','error','critical'].includes(d.severity)){
+        const alerts=q('#perfAlerts'),item=document.createElement('div');
+        if(alerts.classList.contains('muted')){alerts.classList.remove('muted');alerts.textContent=''}
+        item.className='alert';
+        item.textContent=d.severity.toUpperCase()+' · '+d.category+' · '+d.resource+' · '+d.message;
+        alerts.prepend(item);
+        if(alerts.childElementCount>100)alerts.lastElementChild.remove();
+      }
+    });
+    eventSource.addEventListener('gap',e=>{q('#securityEvents').textContent+='\nEvent gap: '+e.data});
+  }catch(e){status.textContent='Live events unavailable: '+e.message}
+}
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('section[data-page]').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.querySelector('[data-page="'+b.dataset.tab+'"]').classList.add('active');if(b.dataset.tab==='performance')refreshPerformance();if(b.dataset.tab==='objects')objects();if(b.dataset.tab==='buckets')buckets();if(b.dataset.tab==='logs')logs();if(b.dataset.tab==='security')securityAudit()}));
 q('#search').addEventListener('click',objects);
 q('#putObject').addEventListener('click',()=>objectOperation('PUT'));
 q('#getObject').addEventListener('click',()=>objectOperation('GET'));
@@ -754,7 +769,7 @@ q('#deleteObject').addEventListener('click',()=>objectOperation('DELETE'));
 q('#saveBucket').addEventListener('click',saveBucket);
 q('#resetBucket').addEventListener('click',resetBucket);
 ['#wormMode','#retainAmount','#retainUnit','#bucketName'].forEach(selector=>q(selector).addEventListener('input',updateRetentionPreview));q('#refreshLogs').addEventListener('click',logs);
-overview();checkProtection();setInterval(overview,2000);setInterval(checkProtection,2000);setInterval(()=>{if(document.querySelector('[data-page="performance"]')?.classList.contains('active'))performance();if(document.querySelector('[data-page="logs"]')?.classList.contains('active'))logs()},2000);
+overview();setInterval(overview,2000);setInterval(()=>{if(document.querySelector('[data-page="performance"]')?.classList.contains('active'))refreshPerformance();if(document.querySelector('[data-page="logs"]')?.classList.contains('active'))logs()},2000);
 "###,
     include_str!("webui_cluster.js"),
     r###"

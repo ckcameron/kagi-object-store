@@ -101,6 +101,13 @@ the marked demo project's data. The default state is
 new path with `--state-dir PATH` (before the action) for concurrent demos.
 If power loss or SIGKILL interrupts the script, rerun `down` for that path.
 
+If the console reports **offline / stale**, use `status` to confirm the current
+loopback URL and open that URL in a browser that trusts the demo CA. A
+401 requires signing in again with the generated console password. A slow
+read reports a timeout; a mutation timeout does not prove that the mutation
+failed, so inspect its resulting state before retrying. Live event streaming
+is optional and its connection status is shown separately on the Security page.
+
 ## Quorum and interactive CLI
 
 The bundled topology has seven voting members, each in its own modeled site
