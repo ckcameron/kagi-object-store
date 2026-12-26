@@ -1903,7 +1903,7 @@ async fn v6_delete(
 async fn v6_delete_as(st: V6State, key: String, identity: AuthIdentity, console: bool) -> Response {
     let _foreground = st.maintenance.foreground();
     if !st.meta.is_leader().await {
-        return StatusCode::TEMPORARY_REDIRECT.into_response();
+        return leader_routing::not_admitted("Raft leadership changed before DELETE admission");
     }
     if let Some(m) = st.meta.store.get(&key).await {
         if let Some(fs) = &m.fs {
