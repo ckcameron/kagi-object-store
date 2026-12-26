@@ -1,0 +1,52 @@
+<?xml version="1.0" ?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="442" viewBox="0 0 1000 442" role="img" aria-labelledby="title desc">
+  <!-- SPDX-License-Identifier: CC-BY-NC-SA-4.0 -->
+  <title id="title">Disposable Kagi demo lifecycle</title>
+  <desc id="desc">One command builds a shared image, plans seven nodes with forty-two directory-backed disks, starts the cluster and waits for Raft quorum, verifies authenticated object I/O, then removes the demo resources. Interactive up keeps the cluster; down removes its resources, leaving unrelated containers and build cache untouched.</desc>
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#0c1726"/>
+      <stop offset="1" stop-color="#112b3b"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#29465b" opacity=".24" stroke-width="1"/>
+    </pattern>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6.2" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7" fill="#63e4d0"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="442" fill="url(#back)" rx="18"/>
+  <rect width="1000" height="442" fill="url(#grid)" rx="18"/>
+  <rect x="1" y="1" width="998" height="440" rx="17" fill="none" stroke="#385269" stroke-width="2"/>
+  <text x="36" y="38" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="700" text-anchor="start">04  /  DISPOSABLE LAB</text>
+  <text x="36" y="83" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="38" font-weight="700" text-anchor="start">One command, complete lifecycle</text>
+  <text x="36" y="114" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="21" font-weight="400" text-anchor="start">Run on a workstation; no physical-disk provisioning.</text>
+  <rect x="36" y="152" width="171" height="143" rx="12" fill="#14263a" stroke="#30475d" stroke-width="1.6"/>
+  <text x="52" y="184" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start">01</text>
+  <text x="52" y="226" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="29" font-weight="700" text-anchor="start">Build</text>
+  <text x="52" y="259" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start">Shared image</text>
+  <path d="M209 224 L221 224" stroke="#63e4d0" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="225" y="152" width="171" height="143" rx="12" fill="#14263a" stroke="#30475d" stroke-width="1.6"/>
+  <text x="241" y="184" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start">02</text>
+  <text x="241" y="226" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="29" font-weight="700" text-anchor="start">Plan</text>
+  <text x="241" y="259" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start">7 nodes · 42 dirs</text>
+  <path d="M398 224 L410 224" stroke="#63e4d0" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="414" y="152" width="171" height="143" rx="12" fill="#14263a" stroke="#30475d" stroke-width="1.6"/>
+  <text x="430" y="184" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start">03</text>
+  <text x="430" y="226" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="29" font-weight="700" text-anchor="start">Start</text>
+  <text x="430" y="259" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start">Wait for quorum</text>
+  <path d="M587 224 L599 224" stroke="#63e4d0" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="603" y="152" width="171" height="143" rx="12" fill="#163b3f" stroke="#63e4d0" stroke-width="1.6"/>
+  <text x="619" y="184" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start">04</text>
+  <text x="619" y="226" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="29" font-weight="700" text-anchor="start">Verify</text>
+  <text x="619" y="259" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start">Real I/O checks</text>
+  <path d="M776 224 L788 224" stroke="#63e4d0" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="792" y="152" width="171" height="143" rx="12" fill="#14263a" stroke="#30475d" stroke-width="1.6"/>
+  <text x="808" y="184" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start">05</text>
+  <text x="808" y="226" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="29" font-weight="700" text-anchor="start">Clean</text>
+  <text x="808" y="259" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="400" text-anchor="start">Demo-only state</text>
+  <rect x="36" y="315" width="928" height="67" rx="10" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="54" y="344" fill="#63e4d0" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="25" font-weight="600" text-anchor="start">$ python3 scripts/kagi-demo</text>
+  <text x="54" y="369" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Use up to keep the tested cluster; down removes its resources.</text>
+  <text x="36" y="417" fill="#ffd17c" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="600" text-anchor="start">Local lab only • generated credentials • teardown preserves unrelated containers and build cache</text>
+</svg>

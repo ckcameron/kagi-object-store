@@ -5,6 +5,35 @@
 `kagi-cluster-host` serves the operations console at `/ui` when enabled. The
 console reads live Raft, health, and storage state.
 
+## Live console gallery
+
+![Refreshed console: live seven-node overview, color-coded metrics and icon navigation](media/stills/console-refreshed-overview.png)
+
+The refreshed theme is shown above from an actual disposable seven-node lab.
+[Mobile overview (390 × 844)](media/stills/console-refreshed-mobile.png) —
+all table columns remain available through their own horizontal scroll area.
+The original recorded tour below uses the earlier visual theme; it preserves
+the actual observed operations and their capture provenance.
+
+[![Overview of an actual seven-node Kagi console](media/stills/console-overview.png)](media/console.gif)
+
+[▶ Play the real eight-tab console GIF](media/console.gif) · [Capture methodology](media/reproduce/console/README.md)
+
+Motion-free screenshots from the same capture, at their original size:
+
+| View | What it shows |
+| --- | --- |
+| [Overview](media/stills/console-overview.png) | Health and cluster state |
+| [Performance](media/stills/console-performance.png) | Live and historical telemetry |
+| [Cluster management](media/stills/console-cluster.png) | Voting membership and storage layout |
+| [Node tasks](media/stills/console-tasks.png) | Tracked maintenance work and outcomes |
+| [Objects](media/stills/console-objects.png) | Object I/O and exploration |
+| [Buckets & lifecycle](media/stills/console-lifecycle.png) | Bucket retention settings |
+| [Logs](media/stills/console-logs.png) | Local or cluster log view |
+| [Security & integrity](media/stills/console-security.png) | Audit state and events |
+
+This is a disposable native lab, not a production deployment.
+
 ## Authentication
 
 The console uses a local YAML user database with Argon2id password hashes and
@@ -54,6 +83,10 @@ require the signed ML-DSA envelope and join-key admission used by other internal
 protocols. A node uses these endpoints to aggregate peer state for its locally authenticated browser session.
 
 ## Current pending-operation scope
+
+[![Node work transitions from queued to running to an observed terminal outcome, with unknown and unreachable called out](visual/operations-progress.svg)](CONSOLE-CLUSTER-API.md#progress)
+
+See [cluster console task records](CONSOLE-CLUSTER-API.md#progress) for coordinator-local queue semantics and limitations.
 
 Object detail currently reports durable operations that are explicitly represented in Raft metadata: fenced garbage-collection records and in-progress snapshot archive work. Proactive repair/rebalance loops are currently controller-driven rather than queued as per-object Raft records, so they are reflected in health/placement state but are not yet shown as a durable per-object queue item.
 

@@ -58,7 +58,8 @@ function assembledPage() {
 }
 
 function fakeElement(dataset={}) {
-  const el={dataset,textContent:'',innerHTML:'',style:{},listeners:{},children:[],
+  const el={dataset,textContent:'',innerHTML:'',style:{},listeners:{},children:[],attributes:{},
+    setAttribute(name,value){this.attributes[name]=value},
     classList:{values:new Set(),add(x){this.values.add(x)},remove(x){this.values.delete(x)},contains(x){return this.values.has(x)},toggle(x,on){if(on)this.add(x);else this.remove(x);}},
     addEventListener(type,fn){(this.listeners[type]??=[]).push(fn)},
     append(...nodes){this.children.push(...nodes)},replaceChildren(...nodes){this.children=nodes},
@@ -103,5 +104,7 @@ test('complete embedded console boots and binds navigation even if EventSource t
   tabs.find(t=>t.dataset.tab==='objects').click();
   await new Promise(setImmediate);
   assert.equal(sections.get('objects').classList.contains('active'),true);
+  assert.equal(tabs.find(t=>t.dataset.tab==='objects').attributes['aria-pressed'],'true');
+  assert.equal(tabs.find(t=>t.dataset.tab==='overview').attributes['aria-pressed'],'false');
   assert.ok(calls.some(x=>x.startsWith('/ui/api/objects')));
 });

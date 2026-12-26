@@ -6,8 +6,11 @@ must be enabled. GET requires a valid console viewer or administrator; POST
 requires an administrator, an application/json body, and the corresponding
 reserved-resource security policy. Object repair and scrub also recheck the
 actual object's policy, including whether its filesystem metadata is privileged.
-Requests execute on the metadata leader; a follower returns HTTP 409 with its
-known leader ID, not an HTTP redirect carrying browser credentials.
+Mutations execute on the metadata leader. A follower transparently forwards
+leader-dependent requests on the server side while keeping the original browser
+origin; it does not issue an HTTP redirect carrying browser credentials.
+`GET /ui/api/cluster` reports the local node role and cluster summaries. Leader
+unavailability can yield HTTP 503. See [leader routing](OPERATIONS.md#automatic-metadata-leader-routing).
 
 | Route | Body | Details |
 | --- | --- | --- |
@@ -40,6 +43,8 @@ reports planned-vs-legacy layout capability flags and protection independently
 of observed reachability.
 
 ## Progress
+
+![Tracked tasks show real queued, running and terminal results; unreachable is not idle](visual/operations-progress.svg)
 
 Each node reports coordinator work from its running process:
 `tasks.queued`, `tasks.running` and up to 64 recent completed/failed records.

@@ -2,6 +2,11 @@
 
 # Kagi Architecture
 
+![Kagi client interfaces, leader-dependent routing, separate data and metadata planes, plus deployment planner](visual/architecture.svg)
+
+The diagram is conceptual; local health and internal RPCs stay local rather than
+being routed to the leader. See [automatic metadata leader routing](OPERATIONS.md#automatic-metadata-leader-routing).
+
 ## Scope
 
 Kagi is a distributed object store with deterministic 60-bit placement for planned deployments, failure-domain-aware protection, Raft-replicated metadata, immutable object versions, WORM/retention controls, point-in-time snapshots, object-backed virtual block volumes, SCSI-3 persistent reservations, background maintenance QoS, and post-quantum-hardened internal authentication.
@@ -54,6 +59,8 @@ site, and network domains.
 
 ## Metadata consistency
 
+![Seven-voter example illustrating four available voters and the separate requirements for data reconstructability and metadata quorum](visual/quorum.svg)
+
 Externally visible metadata is committed through Raft. Membership changes use
 joint consensus, and object-changing REST operations do not return success until
 the mutation has crossed the configured commit/apply barrier. Background repair
@@ -62,8 +69,11 @@ snapshot references. Planned rebalance retains obsolete physical copies for
 in-flight readers that may still hold the previous locations. Those copies can
 continue to consume disk space.
 
-Reconstructing the chunks and serving the object are separate availability
-conditions. When a site is lost, the metadata service still needs a surviving
+> [!IMPORTANT]
+> Reconstructing the chunks and serving the object are separate availability
+> conditions.
+
+When a site is lost, the metadata service still needs a surviving
 Raft majority. With voters only in two sites, at least one site-loss scenario
 leaves too few voters for a majority. Cluster status and the web console report
 the site losses that threaten metadata quorum.

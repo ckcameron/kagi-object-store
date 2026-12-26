@@ -2,6 +2,10 @@
 
 # Disposable Kagi demo
 
+![The default one-command demo builds, plans, starts, verifies and removes isolated demo resources](../../docs/visual/demo-lifecycle.svg)
+
+[Actual CI replay GIF](../../docs/media/demo.gif) · [Motion-free capture](../../docs/media/stills/demo-still.png) · [Capture provenance](../../docs/media/reproduce/demo/README.md)
+
 Run a complete, real Kagi cluster on a single workstation, without VMs,
 physical disks, root-level mounts, GPUs, or cloud resources. The default is
 seven containers configured to use CPU execution (the shared image is built with
@@ -109,6 +113,12 @@ failed, so inspect its resulting state before retrying. Live event streaming
 is optional and its connection status is shown separately on the Security page.
 
 ## Quorum and interactive CLI
+
+![Seven configured voters, four needed for a majority; failure-domain isolation is modeled on one machine](../../docs/visual/quorum.svg)
+
+> [!CAUTION]
+> The demo models separate failure domains on a single workstation. Container
+> count and successful quorum tests do not establish physical multi-site availability.
 
 The bundled topology has seven voting members, each in its own modeled site
 and rack, with two modeled network paths. Under the configured concurrent

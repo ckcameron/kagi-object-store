@@ -7,6 +7,10 @@ The clips use the Kagi 0.39.0 source at commit
 Use only newly created disposable lab state for reproduction. Do not record
 production data, secret keys, passwords or signed request headers.
 
+The [still previews](stills/README.md) are original palette PNG frames extracted
+from these same GIFs (no restaging or synthetic data). The README uses stills
+by default so the looping animations are opt-in.
+
 ## Configuration and placement planner
 
 `planner.gif` shows a condensed replay of actual sampled PTY frames and a

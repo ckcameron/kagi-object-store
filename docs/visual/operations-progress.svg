@@ -1,0 +1,46 @@
+<?xml version="1.0" ?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="476" viewBox="0 0 1000 476" role="img" aria-labelledby="title desc">
+  <!-- SPDX-License-Identifier: CC-BY-NC-SA-4.0 -->
+  <title id="title">Console task progress: queued, running, completed or failed</title>
+  <desc id="desc">Tracked coordinator work records have queued and running states and completed or failed results, with observed work units. Repair includes reconstruction, scrub verifies integrity, rebalance updates placement. An unreachable node is not idle, an unknown total is not zero progress, an accepted request is not completion. Task history is per coordinating process, not a durable cluster-wide scheduler.</desc>
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#0c1726"/>
+      <stop offset="1" stop-color="#112b3b"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#29465b" opacity=".24" stroke-width="1"/>
+    </pattern>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6.2" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7" fill="#63e4d0"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="476" fill="url(#back)" rx="18"/>
+  <rect width="1000" height="476" fill="url(#grid)" rx="18"/>
+  <rect x="1" y="1" width="998" height="474" rx="17" fill="none" stroke="#385269" stroke-width="2"/>
+  <text x="36" y="38" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="700" text-anchor="start">05  /  OPERATIONAL CONTROL</text>
+  <text x="36" y="83" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="38" font-weight="700" text-anchor="start">Observe progress, not assumptions.</text>
+  <text x="36" y="114" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="21" font-weight="400" text-anchor="start">Tracked node task records are separate from cluster health and consensus.</text>
+  <rect x="36" y="151" width="292" height="125" rx="14" fill="#14263a" stroke="#a9b8ff" stroke-width="1.7"/>
+  <text x="55" y="194" fill="#a9b8ff" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="26" font-weight="700" text-anchor="start">Queued</text>
+  <text x="55" y="230" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="20" font-weight="400" text-anchor="start">Waiting to run</text>
+  <path d="M330 214 L347 214" stroke="#63e4d0" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="354" y="151" width="292" height="125" rx="14" fill="#14263a" stroke="#63e4d0" stroke-width="1.7"/>
+  <text x="373" y="194" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="26" font-weight="700" text-anchor="start">Running</text>
+  <text x="373" y="230" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="20" font-weight="400" text-anchor="start">Real work units</text>
+  <path d="M648 214 L665 214" stroke="#63e4d0" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <rect x="672" y="151" width="292" height="125" rx="14" fill="#14263a" stroke="#ffd17c" stroke-width="1.7"/>
+  <text x="691" y="194" fill="#ffd17c" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="26" font-weight="700" text-anchor="start">Completed / failed</text>
+  <text x="691" y="230" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="20" font-weight="400" text-anchor="start">Observed outcome</text>
+  <rect x="36" y="298" width="292" height="95" rx="12" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="54" y="332" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="22" font-weight="700" text-anchor="start">Repair / rebuild</text>
+  <text x="54" y="360" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Reconstruct fragments</text>
+  <rect x="354" y="298" width="292" height="95" rx="12" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="372" y="332" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="22" font-weight="700" text-anchor="start">Scrub / scan</text>
+  <text x="372" y="360" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Verify integrity</text>
+  <rect x="672" y="298" width="292" height="95" rx="12" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="690" y="332" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="22" font-weight="700" text-anchor="start">Rebalance</text>
+  <text x="690" y="360" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Copy / update placement</text>
+  <text x="36" y="424" fill="#ffd17c" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" text-anchor="start">Unreachable ≠ idle   •   Unknown total ≠ 0%   •   Enqueued ≠ finished</text>
+  <text x="36" y="453" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Coordinator-local task history resets on daemon restart; inspect current protection separately.</text>
+</svg>
