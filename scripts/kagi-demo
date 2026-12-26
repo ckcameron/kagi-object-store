@@ -421,8 +421,14 @@ class Demo:
             headers["Authorization"] = "Basic " + base64.b64encode(
                 f"{auth[0]}:{auth[1]}".encode("utf-8")).decode("ascii")
         req = urllib.request.Request(endpoint + path, method=method, data=data, headers=headers)
-        with opener.open(req, timeout=timeout) as response:
-            return response.read()
+        try:
+            with opener.open(req, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            # Preserve the HTTPError body for callers checking expected errors.
+            # If the error escapes, retain its route/method without credentials.
+            error.kagi_request = f"{method} {path} at {endpoint}"
+            raise
 
     @staticmethod
     def check_curl():
@@ -781,6 +787,115 @@ class Demo:
         print("PASS: authenticated cluster status, per-node scrub/repair task completion and object readback.",
               flush=True)
 
+    @staticmethod
+    def recovery_remaining(deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Timed out waiting for a quorum-confirmed smoke operation")
+        return remaining
+
+    @staticmethod
+    def request_failure(method, path, endpoint, error):
+        detail = f"{method} {path} at {endpoint}: {error}"
+        if isinstance(error, urllib.error.HTTPError):
+            try:
+                # Authentication headers are never printed. Bound and sanitize
+                # the error body for useful Raft/forwarding diagnostics.
+                raw = error.read(1024).decode("utf-8", errors="replace")
+                body = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
+                if body:
+                    detail += ": " + body
+            except (OSError, ValueError):
+                pass
+            finally:
+                error.close()
+        return detail
+
+    def committed_smoke_read(self, path, leader, endpoints, deadline):
+        """Retry only a side-effect-free metadata/data GET on transient 503."""
+        for attempt in range(3):
+            endpoint = endpoints[leader]
+            try:
+                body = self.request(endpoint, path, timeout=min(30, self.recovery_remaining(deadline)))
+                return 200, body, leader, endpoints
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    error.close()
+                    return 404, b"", leader, endpoints
+                detail = self.request_failure("GET", path, endpoint, error)
+                if error.code != 503 or attempt == 2:
+                    raise RuntimeError(detail) from error
+            except OSError as error:
+                detail = self.request_failure("GET", path, endpoint, error)
+                if attempt == 2:
+                    raise RuntimeError(detail) from error
+            print(f"{detail}; rechecking Raft before retrying read.", file=sys.stderr, flush=True)
+            leader, endpoints = self.ready(timeout=self.recovery_remaining(deadline))
+        raise RuntimeError("Unreachable smoke read retry state")
+
+    def finish_smoke_object(self, key, leader, endpoints, retain):
+        """Reobserve the leader after maintenance before cleanup/returning URLs.
+
+        DELETE creates a fresh marker; a generic 503 is not evidence it was
+        rejected. Repeat only with an explicit server pre-admission denial.
+        Otherwise reconcile the unique key through committed metadata reads.
+        """
+        deadline = time.monotonic() + min(self.timeout, 45)
+        leader, endpoints = self.ready(timeout=self.recovery_remaining(deadline))
+        if retain:
+            return leader, endpoints
+        path = "/v1/object/" + key
+        metadata_path = "/v1/metadata/" + key
+        status, _, leader, endpoints = self.committed_smoke_read(metadata_path, leader, endpoints, deadline)
+        if status != 200:
+            raise RuntimeError("Smoke object metadata disappeared before its DELETE; refusing to report success")
+        for attempt in range(3):
+            follower = next((node for node in endpoints if node != leader), None)
+            if follower is None:
+                raise RuntimeError("No follower endpoint available for final smoke DELETE")
+            endpoint = endpoints[follower]
+            try:
+                self.request(endpoint, path, "DELETE", timeout=min(30, self.recovery_remaining(deadline)))
+                break
+            except urllib.error.HTTPError as error:
+                rejected = (error.code == 503 and error.headers is not None
+                            and error.headers.get("x-kagi-request-admission") == "rejected")
+                detail = self.request_failure("DELETE", path, endpoint, error)
+                if error.code != 503:
+                    raise RuntimeError(detail) from error
+                if rejected:
+                    if attempt == 2:
+                        raise RuntimeError(detail + "; pre-admission retries exhausted") from error
+                    print(f"{detail}; request was rejected before admission, rechecking Raft.", file=sys.stderr, flush=True)
+                    leader, endpoints = self.ready(timeout=self.recovery_remaining(deadline))
+                    continue
+                uncertain = detail
+            except OSError as error:
+                uncertain = self.request_failure("DELETE", path, endpoint, error)
+            # No proof of non-admission: observe, never replay. A data GET 404
+            # alone could mean a fragment read failed; require actual absence
+            # in the leader's quorum-checked metadata view.
+            try:
+                for observation in range(3):
+                    leader, endpoints = self.ready(timeout=self.recovery_remaining(deadline))
+                    status, _, leader, endpoints = self.committed_smoke_read(metadata_path, leader, endpoints, deadline)
+                    if status == 404:
+                        break
+                    if observation < 2:
+                        # The original entry may still commit following a
+                        # leadership change. Observe again without mutating.
+                        time.sleep(min(0.5, self.recovery_remaining(deadline)))
+            except (OSError, RuntimeError, ValueError) as recovery_error:
+                raise RuntimeError(uncertain + f"; outcome could not be confirmed ({recovery_error}); not replaying") from recovery_error
+            if status != 404:
+                raise RuntimeError(uncertain + "; metadata still present after quorum recheck, DELETE outcome uncertain; not replaying")
+            print(f"{uncertain}; quorum-confirmed absent metadata proves the unique object was deleted; not replaying.", flush=True)
+            break
+        status, _, leader, endpoints = self.committed_smoke_read(path, leader, endpoints, deadline)
+        if status != 404:
+            raise RuntimeError("Deleted object is still readable after quorum-confirmed GET")
+        return leader, endpoints
+
     def smoke(self, retain=False):
         leader, endpoints = self.ready()
         self.check_console_admin(endpoints)
@@ -819,15 +934,7 @@ class Demo:
             raise RuntimeError("Follower did not route the object read to the leader")
         self.check_console_objects(follower_endpoint, key, payload)
         self.check_cluster_management(follower_endpoint, leader, key, payload)
-        if not retain:
-            self.request(follower_endpoint, path, "DELETE")
-            try:
-                self.request(endpoints[leader], path)
-            except urllib.error.HTTPError as error:
-                if error.code != 404:
-                    raise
-            else:
-                raise RuntimeError("Deleted object is still readable")
+        leader, endpoints = self.finish_smoke_object(key, leader, endpoints, retain)
         if retain:
             write_json(self.state / "welcome-object.json", {"key": key})
         print(f"PASS: {len(endpoints)}-node Raft; {protection['type']} {expected}, "
@@ -1043,7 +1150,10 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as error:
-        print(f"Kagi demo: {error or 'interrupted'}", file=sys.stderr)
+        if isinstance(error, urllib.error.HTTPError) and hasattr(error, "kagi_request"):
+            print(f"Kagi demo: {error.kagi_request}: HTTP {error.code} {error.reason}", file=sys.stderr)
+        else:
+            print(f"Kagi demo: {error or 'interrupted'}", file=sys.stderr)
         if isinstance(error, subprocess.CalledProcessError) and error.cmd[0] == "docker":
             print("If using Docker's Podman compatibility socket, try --engine podman "
                   "to bypass Docker API streaming errors. Check the actual engine logs.", file=sys.stderr)

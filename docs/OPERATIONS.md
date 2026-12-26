@@ -155,6 +155,13 @@ leader, an election, a stale route into another follower, a failed quorum
 barrier, or an unreachable leader returns 503 with Retry-After. Client-side
 retry is appropriate after checking whether a potentially non-idempotent write
 committed; the server does not replay a request with an uncertain outcome.
+A 503 with `x-kagi-request-admission: rejected` means the router or native
+DELETE handler definitively declined the operation before admission. A 503
+without that header does **not** establish that a mutation failed to commit.
+The disposable demo re-observes Raft agreement after maintenance, retries only
+safe reads or definitively unadmitted DELETEs, and reconciles an ambiguous
+DELETE by checking the unique object's committed metadata (not just a data
+read that could fail because fragments are unavailable).
 
 Forwarding has a 3-second connect timeout, 120-second request deadline and
 16 concurrent slots per node; native and console transfer limits are enforced

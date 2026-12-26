@@ -322,6 +322,91 @@ class DemoTest(unittest.TestCase):
             unsigned.assert_not_called()
             signed.assert_not_called()
 
+    @staticmethod
+    def smoke_http_error(endpoint, code, detail=b"", rejected=False):
+        headers = {"x-kagi-request-admission": "rejected"} if rejected else {}
+        return urllib.error.HTTPError(endpoint, code, "test", headers, io.BytesIO(detail))
+
+    def test_final_delete_rechecks_leadership_and_retries_only_explicit_rejection(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoints = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        err = self.smoke_http_error(endpoints["node1"], 503, b"No routable leader", rejected=True)
+        missing = self.smoke_http_error(endpoints["node1"], 404)
+        with patch.object(example, "ready", side_effect=[("node2", endpoints), ("node1", endpoints)]) as ready, \
+             patch.object(example, "request", side_effect=[b"manifest", err, b"", missing]) as request:
+            self.assertEqual(example.finish_smoke_object("unique", "node1", endpoints, False),
+                             ("node1", endpoints))
+            self.assertEqual(ready.call_count, 2)
+            self.assertEqual([call.args for call in request.call_args_list], [
+                (endpoints["node2"], "/v1/metadata/unique"),
+                (endpoints["node1"], "/v1/object/unique", "DELETE"),
+                (endpoints["node2"], "/v1/object/unique", "DELETE"),
+                (endpoints["node1"], "/v1/object/unique"),
+            ])
+
+    def test_ambiguous_delete_reconciles_metadata_without_replaying(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoints = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        for metadata_missing in [True, False]:
+            with self.subTest(metadata_missing=metadata_missing):
+                err = self.smoke_http_error(endpoints["node2"], 503, b"commit barrier lost")
+                metadata = [self.smoke_http_error(endpoints["node2"], 404)] if metadata_missing else [b"manifest"] * 3
+                read_missing = self.smoke_http_error(endpoints["node2"], 404)
+                with patch.object(example, "ready", side_effect=[("node1", endpoints)] + [("node2", endpoints)] * 3), \
+                     patch.object(example, "request", side_effect=[b"manifest", err] + metadata + [read_missing]) as request, \
+                     patch.object(demo.time, "sleep"):
+                    if metadata_missing:
+                        self.assertEqual(example.finish_smoke_object("unique", "node1", endpoints, False),
+                                         ("node2", endpoints))
+                        self.assertEqual(request.call_args_list[-1].args,
+                                         (endpoints["node2"], "/v1/object/unique"))
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "commit barrier lost.*not replaying"):
+                            example.finish_smoke_object("unique", "node1", endpoints, False)
+                        self.assertEqual(request.call_count, 5)
+                    self.assertEqual(request.call_args_list[2].args,
+                                     (endpoints["node2"], "/v1/metadata/unique"))
+                    self.assertEqual(sum(call.args[2:] == ("DELETE",) for call in request.call_args_list), 1)
+
+    def test_ambiguous_delete_late_commit_is_observed_without_replay(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoints = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        errors = [self.smoke_http_error(endpoints["node2"], 503),
+                  self.smoke_http_error(endpoints["node2"], 404),
+                  self.smoke_http_error(endpoints["node2"], 404)]
+        with patch.object(example, "ready", side_effect=[("node1", endpoints)] + [("node2", endpoints)] * 2), \
+             patch.object(example, "request", side_effect=[b"manifest", errors[0], b"manifest", errors[1], errors[2]]) as request, \
+             patch.object(demo.time, "sleep"):
+            self.assertEqual(example.finish_smoke_object("unique", "node1", endpoints, False),
+                             ("node2", endpoints))
+            self.assertEqual(sum(call.args[2:] == ("DELETE",) for call in request.call_args_list), 1)
+
+    def test_final_get_503_rechecks_quorum_without_repeating_delete(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoints = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        read_error = self.smoke_http_error(endpoints["node1"], 503, b"metadata read quorum unavailable")
+        missing = self.smoke_http_error(endpoints["node2"], 404)
+        with patch.object(example, "ready", side_effect=[("node1", endpoints), ("node2", endpoints)]) as ready, \
+             patch.object(example, "request", side_effect=[b"manifest", b"", read_error, missing]) as request:
+            self.assertEqual(example.finish_smoke_object("unique", "node1", endpoints, False),
+                             ("node2", endpoints))
+            self.assertEqual(ready.call_count, 2)
+            self.assertEqual(request.call_args_list[1].args,
+                             (endpoints["node2"], "/v1/object/unique", "DELETE"))
+            self.assertEqual(request.call_args_list[2].args,
+                             (endpoints["node1"], "/v1/object/unique"))
+            self.assertEqual(request.call_args_list[3].args,
+                             (endpoints["node2"], "/v1/object/unique"))
+
+    def test_final_delete_never_succeeds_if_metadata_already_missing(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoints = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        with patch.object(example, "ready", return_value=("node1", endpoints)), \
+             patch.object(example, "request", side_effect=self.smoke_http_error(endpoints["node1"], 404)) as request:
+            with self.assertRaisesRegex(RuntimeError, "metadata disappeared before its DELETE"):
+                example.finish_smoke_object("unique", "node1", endpoints, False)
+            request.assert_called_once()
+
     def test_s3_bucket_retry_deadline(self):
         example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
         endpoint = "https://127.0.0.1:12345"

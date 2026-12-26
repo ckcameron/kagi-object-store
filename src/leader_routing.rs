@@ -85,6 +85,24 @@ fn unavailable_for(s3: bool, message: &'static str) -> Response {
         .into_response()
 }
 
+/// This header means the request was rejected before it reached a handler or
+/// was forwarded. It is deliberately absent from transport errors and errors
+/// after an operation may have been admitted; clients must not replay those.
+pub(crate) const ADMISSION_HEADER: &str = "x-kagi-request-admission";
+
+pub(crate) fn not_admitted(message: &'static str) -> Response {
+    not_admitted_for(false, message)
+}
+
+fn not_admitted_for(s3: bool, message: &'static str) -> Response {
+    let mut response = unavailable_for(s3, message);
+    response.headers_mut().insert(
+        ADMISSION_HEADER,
+        header::HeaderValue::from_static("rejected"),
+    );
+    response
+}
+
 /// Only configured authorities can receive client credentials. Plaintext is
 /// restricted to explicit loopback-only development nodes without TLS.
 fn endpoint(raw: &str, tls: bool) -> Option<reqwest::Url> {
@@ -212,19 +230,19 @@ pub(crate) async fn route(
         return Ok(request);
     }
     if request.headers().contains_key(HOP) {
-        return forwarded(unavailable_for(
+        return forwarded(not_admitted_for(
             s3.is_some(),
             "Raft leadership changed while routing; retry the original endpoint",
         ));
     }
     let Some(base) = leader_endpoint(st, &status, s3).await else {
-        return forwarded(unavailable_for(
+        return forwarded(not_admitted_for(
             s3.is_some(),
             "No routable Raft leader; wait for metadata quorum",
         ));
     };
     let Ok(_admission) = st.routing_admission.clone().try_acquire_owned() else {
-        return forwarded(unavailable_for(
+        return forwarded(not_admitted_for(
             s3.is_some(),
             "Leader forwarding is busy; retry later",
         ));
@@ -436,9 +454,14 @@ mod tests {
             .uri("/v1/object/a")
             .body(Body::empty())
             .unwrap();
+        let not_admitted_response = route(&st, no_leader, None).await.unwrap_err();
         assert_eq!(
-            route(&st, no_leader, None).await.unwrap_err().status(),
+            not_admitted_response.status(),
             StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            not_admitted_response.headers()[ADMISSION_HEADER],
+            "rejected"
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -447,6 +470,12 @@ mod tests {
             let (parts, body) = request.into_parts();
             if parts.uri.path() == "/v1/object/transition" {
                 return StatusCode::TEMPORARY_REDIRECT.into_response();
+            }
+            if parts.uri.path() == "/v1/object/uncertain" {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            if parts.uri.path() == "/v1/object/rejected" {
+                return not_admitted("test admission rejection from the upstream leader");
             }
             assert_eq!(parts.method, Method::PUT);
             assert_eq!(
@@ -489,6 +518,22 @@ mod tests {
             route(&st, transition, None).await.unwrap_err().status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+        let uncertain = Request::builder()
+            .method(Method::DELETE)
+            .uri("/v1/object/uncertain")
+            .body(Body::empty())
+            .unwrap();
+        let response = route(&st, uncertain, None).await.unwrap_err();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!response.headers().contains_key(ADMISSION_HEADER));
+        let rejected = Request::builder()
+            .method(Method::DELETE)
+            .uri("/v1/object/rejected")
+            .body(Body::empty())
+            .unwrap();
+        let response = route(&st, rejected, None).await.unwrap_err();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[ADMISSION_HEADER], "rejected");
         let forwarded = Request::builder()
             .uri("/v1/object/a")
             .header(HOP, "1")
