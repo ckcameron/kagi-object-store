@@ -5094,7 +5094,9 @@ mod console_telemetry_query_tests {
         // failing query extraction; unsigned peer requests remain unauthorized.
         assert_eq!(
             client
-                .get(format!("{base}/internal/v1/ui/telemetry?after_ms=1798243200000"))
+                .get(format!(
+                    "{base}/internal/v1/ui/telemetry?after_ms=1798243200000"
+                ))
                 .send()
                 .await
                 .unwrap()
