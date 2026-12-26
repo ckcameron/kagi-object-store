@@ -79,7 +79,10 @@ audit CLI and deployment boundaries.
 
 ## Web console: cluster membership and node tasks
 
-Open the TLS web console at `/ui` on the metadata leader to perform changes.
+![Tracked operations progress with explicit unknown and unreachable states](visual/operations-progress.svg)
+
+Open the TLS web console at `/ui` on any configured node. Leader-dependent
+changes are forwarded to the current metadata leader.
 The **Cluster management** page separates the Raft voting roster and live
 commit index from the planner's modeled metadata-quorum failure budget.
 A responsive HTTP summary is evidence of reachability, not necessarily
@@ -90,8 +93,8 @@ proof of metadata quorum.
   trusted node or remove a metadata voter through the real Raft membership
   transition. This does not create a server, add a physical storage host,
   format disks, or drain/decommission data. The leader validates membership
-  and the failure budget and refuses unsafe changes. Use the leader's own
-  console for operations; peer credentials are not forwarded by the browser.
+  and the failure budget and refuses unsafe changes. Requests are routed
+  server-side; the browser does not forward credentials to another origin.
 - **Storage layout:** add a directory-backed disk with an explicit positive
   capacity and placement weight for the legacy placement method. The leader
   commits capacity/placement updates and schedules a background rebalance.
@@ -111,7 +114,8 @@ proof of metadata quorum.
 All changes require the console's administrator role. Viewing summaries does
 not automatically confer write authorization. Work must still pass runtime
 validation, and leader elections or joint membership transitions may require
-retrying from the current leader. Do not expose a demo's loopback listeners or
+waiting for the current leader to become available. Do not expose a demo's
+loopback listeners or
 generated credentials to an untrusted network.
 
 ## Automatic metadata leader routing
@@ -142,11 +146,12 @@ implemented here. The disposable demo may reobserve Raft agreement and retry
 a side-effect-free read on transient 503, but still checks matching object
 bytes through both leader and follower and never replays maintenance jobs.
 
-**Upgrade requirement:** the no-op is a new persisted Raft command variant.
-New binaries can read older metadata/logs, but old binaries cannot interpret
-a new no-op log entry. Stop and upgrade **all** metadata voters to the same
-version before operating a cluster with this feature. Mixed-version rolling
-upgrade/downgrade is not supported by this change.
+> [!WARNING]
+> **Upgrade requirement:** the no-op is a new persisted Raft command variant.
+> New binaries can read older metadata/logs, but old binaries cannot interpret
+> a new no-op log entry. Stop and upgrade **all** metadata voters to the same
+> version before operating a cluster with this feature. Mixed-version rolling
+> upgrade/downgrade is not supported by this change.
 
 The forwarding destination is selected from configured host endpoints, not
 client headers or untrusted redirect URLs. Production forwarding verifies TLS

@@ -1,0 +1,871 @@
+{
+  "example_object_sizes_bytes": [
+    4096,
+    262144,
+    4194304
+  ],
+  "topology": {
+    "mount_root": "/var/lib/kagi/disks",
+    "network_domains": [
+      {
+        "id": "net-1-1",
+        "cidr": "10.8.1.0/24",
+        "site": "site-1",
+        "rack": "site-1-rack-1"
+      },
+      {
+        "id": "net-1-2",
+        "cidr": "10.8.2.0/24",
+        "site": "site-1",
+        "rack": "site-1-rack-1"
+      },
+      {
+        "id": "net-2-1",
+        "cidr": "10.8.3.0/24",
+        "site": "site-1",
+        "rack": "site-1-rack-2"
+      },
+      {
+        "id": "net-2-2",
+        "cidr": "10.8.4.0/24",
+        "site": "site-1",
+        "rack": "site-1-rack-2"
+      },
+      {
+        "id": "net-3-1",
+        "cidr": "10.8.5.0/24",
+        "site": "site-1",
+        "rack": "site-1-rack-3"
+      },
+      {
+        "id": "net-3-2",
+        "cidr": "10.8.6.0/24",
+        "site": "site-1",
+        "rack": "site-1-rack-3"
+      },
+      {
+        "id": "net-4-1",
+        "cidr": "10.8.7.0/24",
+        "site": "site-2",
+        "rack": "site-2-rack-1"
+      },
+      {
+        "id": "net-4-2",
+        "cidr": "10.8.8.0/24",
+        "site": "site-2",
+        "rack": "site-2-rack-1"
+      },
+      {
+        "id": "net-5-1",
+        "cidr": "10.8.9.0/24",
+        "site": "site-2",
+        "rack": "site-2-rack-2"
+      },
+      {
+        "id": "net-5-2",
+        "cidr": "10.8.10.0/24",
+        "site": "site-2",
+        "rack": "site-2-rack-2"
+      },
+      {
+        "id": "net-6-1",
+        "cidr": "10.8.11.0/24",
+        "site": "site-2",
+        "rack": "site-2-rack-3"
+      },
+      {
+        "id": "net-6-2",
+        "cidr": "10.8.12.0/24",
+        "site": "site-2",
+        "rack": "site-2-rack-3"
+      },
+      {
+        "id": "net-7-1",
+        "cidr": "10.8.13.0/24",
+        "site": "site-3",
+        "rack": "site-3-rack-1"
+      },
+      {
+        "id": "net-7-2",
+        "cidr": "10.8.14.0/24",
+        "site": "site-3",
+        "rack": "site-3-rack-1"
+      },
+      {
+        "id": "net-8-1",
+        "cidr": "10.8.15.0/24",
+        "site": "site-3",
+        "rack": "site-3-rack-2"
+      },
+      {
+        "id": "net-8-2",
+        "cidr": "10.8.16.0/24",
+        "site": "site-3",
+        "rack": "site-3-rack-2"
+      },
+      {
+        "id": "net-9-1",
+        "cidr": "10.8.17.0/24",
+        "site": "site-3",
+        "rack": "site-3-rack-3"
+      },
+      {
+        "id": "net-9-2",
+        "cidr": "10.8.18.0/24",
+        "site": "site-3",
+        "rack": "site-3-rack-3"
+      },
+      {
+        "id": "net-10-1",
+        "cidr": "10.8.19.0/24",
+        "site": "site-4",
+        "rack": "site-4-rack-1"
+      },
+      {
+        "id": "net-10-2",
+        "cidr": "10.8.20.0/24",
+        "site": "site-4",
+        "rack": "site-4-rack-1"
+      },
+      {
+        "id": "net-11-1",
+        "cidr": "10.8.21.0/24",
+        "site": "site-4",
+        "rack": "site-4-rack-2"
+      },
+      {
+        "id": "net-11-2",
+        "cidr": "10.8.22.0/24",
+        "site": "site-4",
+        "rack": "site-4-rack-2"
+      },
+      {
+        "id": "net-12-1",
+        "cidr": "10.8.23.0/24",
+        "site": "site-4",
+        "rack": "site-4-rack-3"
+      },
+      {
+        "id": "net-12-2",
+        "cidr": "10.8.24.0/24",
+        "site": "site-4",
+        "rack": "site-4-rack-3"
+      }
+    ],
+    "disk_classes": [
+      {
+        "name": "demo",
+        "media": "directory",
+        "annual_failure_probability": 0.01,
+        "default_capacity_bytes": 268435456,
+        "default_weight": 1
+      }
+    ],
+    "hosts": [
+      {
+        "name": "bench-host-01",
+        "site": "site-1",
+        "rack": "site-1-rack-1",
+        "networks": [
+          "net-1-1",
+          "net-1-2"
+        ],
+        "addresses": [
+          "10.8.1.2",
+          "10.8.2.2"
+        ]
+      },
+      {
+        "name": "bench-host-02",
+        "site": "site-1",
+        "rack": "site-1-rack-2",
+        "networks": [
+          "net-2-1",
+          "net-2-2"
+        ],
+        "addresses": [
+          "10.8.3.2",
+          "10.8.4.2"
+        ]
+      },
+      {
+        "name": "bench-host-03",
+        "site": "site-1",
+        "rack": "site-1-rack-3",
+        "networks": [
+          "net-3-1",
+          "net-3-2"
+        ],
+        "addresses": [
+          "10.8.5.2",
+          "10.8.6.2"
+        ]
+      },
+      {
+        "name": "bench-host-04",
+        "site": "site-2",
+        "rack": "site-2-rack-1",
+        "networks": [
+          "net-4-1",
+          "net-4-2"
+        ],
+        "addresses": [
+          "10.8.7.2",
+          "10.8.8.2"
+        ]
+      },
+      {
+        "name": "bench-host-05",
+        "site": "site-2",
+        "rack": "site-2-rack-2",
+        "networks": [
+          "net-5-1",
+          "net-5-2"
+        ],
+        "addresses": [
+          "10.8.9.2",
+          "10.8.10.2"
+        ]
+      },
+      {
+        "name": "bench-host-06",
+        "site": "site-2",
+        "rack": "site-2-rack-3",
+        "networks": [
+          "net-6-1",
+          "net-6-2"
+        ],
+        "addresses": [
+          "10.8.11.2",
+          "10.8.12.2"
+        ]
+      },
+      {
+        "name": "bench-host-07",
+        "site": "site-3",
+        "rack": "site-3-rack-1",
+        "networks": [
+          "net-7-1",
+          "net-7-2"
+        ],
+        "addresses": [
+          "10.8.13.2",
+          "10.8.14.2"
+        ]
+      },
+      {
+        "name": "bench-host-08",
+        "site": "site-3",
+        "rack": "site-3-rack-2",
+        "networks": [
+          "net-8-1",
+          "net-8-2"
+        ],
+        "addresses": [
+          "10.8.15.2",
+          "10.8.16.2"
+        ]
+      },
+      {
+        "name": "bench-host-09",
+        "site": "site-3",
+        "rack": "site-3-rack-3",
+        "networks": [
+          "net-9-1",
+          "net-9-2"
+        ],
+        "addresses": [
+          "10.8.17.2",
+          "10.8.18.2"
+        ]
+      },
+      {
+        "name": "bench-host-10",
+        "site": "site-4",
+        "rack": "site-4-rack-1",
+        "networks": [
+          "net-10-1",
+          "net-10-2"
+        ],
+        "addresses": [
+          "10.8.19.2",
+          "10.8.20.2"
+        ]
+      },
+      {
+        "name": "bench-host-11",
+        "site": "site-4",
+        "rack": "site-4-rack-2",
+        "networks": [
+          "net-11-1",
+          "net-11-2"
+        ],
+        "addresses": [
+          "10.8.21.2",
+          "10.8.22.2"
+        ]
+      },
+      {
+        "name": "bench-host-12",
+        "site": "site-4",
+        "rack": "site-4-rack-3",
+        "networks": [
+          "net-12-1",
+          "net-12-2"
+        ],
+        "addresses": [
+          "10.8.23.2",
+          "10.8.24.2"
+        ]
+      }
+    ],
+    "disks": [
+      {
+        "id": "bench-host-01-disk-1",
+        "host": "bench-host-01",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-01-disk-2",
+        "host": "bench-host-01",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-01-disk-3",
+        "host": "bench-host-01",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-01-disk-4",
+        "host": "bench-host-01",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-01-disk-5",
+        "host": "bench-host-01",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-01-disk-6",
+        "host": "bench-host-01",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-02-disk-1",
+        "host": "bench-host-02",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-02-disk-2",
+        "host": "bench-host-02",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-02-disk-3",
+        "host": "bench-host-02",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-02-disk-4",
+        "host": "bench-host-02",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-02-disk-5",
+        "host": "bench-host-02",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-02-disk-6",
+        "host": "bench-host-02",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-03-disk-1",
+        "host": "bench-host-03",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-03-disk-2",
+        "host": "bench-host-03",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-03-disk-3",
+        "host": "bench-host-03",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-03-disk-4",
+        "host": "bench-host-03",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-03-disk-5",
+        "host": "bench-host-03",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-03-disk-6",
+        "host": "bench-host-03",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-04-disk-1",
+        "host": "bench-host-04",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-04-disk-2",
+        "host": "bench-host-04",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-04-disk-3",
+        "host": "bench-host-04",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-04-disk-4",
+        "host": "bench-host-04",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-04-disk-5",
+        "host": "bench-host-04",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-04-disk-6",
+        "host": "bench-host-04",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-05-disk-1",
+        "host": "bench-host-05",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-05-disk-2",
+        "host": "bench-host-05",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-05-disk-3",
+        "host": "bench-host-05",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-05-disk-4",
+        "host": "bench-host-05",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-05-disk-5",
+        "host": "bench-host-05",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-05-disk-6",
+        "host": "bench-host-05",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-06-disk-1",
+        "host": "bench-host-06",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-06-disk-2",
+        "host": "bench-host-06",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-06-disk-3",
+        "host": "bench-host-06",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-06-disk-4",
+        "host": "bench-host-06",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-06-disk-5",
+        "host": "bench-host-06",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-06-disk-6",
+        "host": "bench-host-06",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-07-disk-1",
+        "host": "bench-host-07",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-07-disk-2",
+        "host": "bench-host-07",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-07-disk-3",
+        "host": "bench-host-07",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-07-disk-4",
+        "host": "bench-host-07",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-07-disk-5",
+        "host": "bench-host-07",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-07-disk-6",
+        "host": "bench-host-07",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-08-disk-1",
+        "host": "bench-host-08",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-08-disk-2",
+        "host": "bench-host-08",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-08-disk-3",
+        "host": "bench-host-08",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-08-disk-4",
+        "host": "bench-host-08",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-08-disk-5",
+        "host": "bench-host-08",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-08-disk-6",
+        "host": "bench-host-08",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-09-disk-1",
+        "host": "bench-host-09",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-09-disk-2",
+        "host": "bench-host-09",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-09-disk-3",
+        "host": "bench-host-09",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-09-disk-4",
+        "host": "bench-host-09",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-09-disk-5",
+        "host": "bench-host-09",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-09-disk-6",
+        "host": "bench-host-09",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-10-disk-1",
+        "host": "bench-host-10",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-10-disk-2",
+        "host": "bench-host-10",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-10-disk-3",
+        "host": "bench-host-10",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-10-disk-4",
+        "host": "bench-host-10",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-10-disk-5",
+        "host": "bench-host-10",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-10-disk-6",
+        "host": "bench-host-10",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-11-disk-1",
+        "host": "bench-host-11",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-11-disk-2",
+        "host": "bench-host-11",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-11-disk-3",
+        "host": "bench-host-11",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-11-disk-4",
+        "host": "bench-host-11",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-11-disk-5",
+        "host": "bench-host-11",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-11-disk-6",
+        "host": "bench-host-11",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-12-disk-1",
+        "host": "bench-host-12",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-12-disk-2",
+        "host": "bench-host-12",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-12-disk-3",
+        "host": "bench-host-12",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-12-disk-4",
+        "host": "bench-host-12",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-12-disk-5",
+        "host": "bench-host-12",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      },
+      {
+        "id": "bench-host-12-disk-6",
+        "host": "bench-host-12",
+        "class": "demo",
+        "capacity_bytes": 268435456,
+        "path": ""
+      }
+    ]
+  },
+  "policies": {
+    "default": {
+      "protection": {
+        "type": "reed_solomon",
+        "k": 4,
+        "m": 6
+      },
+      "locality": {
+        "site": "spread",
+        "rack": "spread",
+        "max_fragments_per_host": 1,
+        "max_fragments_per_disk": 1
+      },
+      "tolerate": {
+        "disks": 1,
+        "hosts": 1,
+        "racks": 1,
+        "sites": 1,
+        "networks": 1
+      },
+      "optimize": {
+        "auto_geometry": false
+      }
+    }
+  },
+  "failure_model": {
+    "disk_annual_probability": 0.01,
+    "host_annual_probability": 0.002,
+    "rack_annual_probability": 0.0005,
+    "site_annual_probability": 0.0001,
+    "network_annual_probability": 0.001,
+    "importance_bias": 8,
+    "correlated_events": []
+  },
+  "repair_model": {
+    "disk_mttr_hours": 24,
+    "host_mttr_hours": 4,
+    "rack_mttr_hours": 4,
+    "site_mttr_hours": 24,
+    "network_mttr_hours": 1,
+    "repair_bandwidth_bytes_per_sec": 1000000000
+  }
+}

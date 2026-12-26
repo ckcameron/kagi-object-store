@@ -2,16 +2,22 @@
 
 # Kagi
 
+![Kagi distributed object storage: planning, Raft metadata, erasure coding and operations console. Experimental, not production-ready.](docs/visual/kagi-banner.svg)
+
 **Latest published release: [v0.0.1](https://github.com/ckcameron/kagi-object-store/releases/tag/v0.0.1).**
 
-The source on `main` identifies itself as version `0.39.0`. Kagi is experimental and not production-ready.
+The source on `main` identifies itself as version `0.39.0`.
+
+> [!WARNING]
+> Kagi is experimental and not production-ready. See the [implementation status](#implementation-status), [design boundaries](#design-boundaries) and [warranty disclaimer](#warranty-disclaimer) before deploying.
 
 Kagi is a distributed object store written in Rust, with a filesystem namespace,
 object-backed block volumes, a durability planner, and an operations console.
 
 > **Licensed under [CC BY-NC-SA 4.0](LICENSE).** Copyright (c) 2026 CK Cameron. Third-party exceptions are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-Kagi distributes a deterministic 64-bit keyspace across failure domains. It
+Kagi distributes a deterministic 60-bit keyspace across failure domains in
+planner-managed deployments (legacy placement uses 64 bits). It
 protects data with replication or erasure coding, commits authoritative metadata
 through Raft, and exposes the same storage through object, namespace, and
 virtual block interfaces. The `kagi-config` planner models placement and
@@ -21,7 +27,98 @@ Start with the [Kagi wiki](https://github.com/ckcameron/kagi-object-store/wiki)
 for a guided overview, or use the [documentation index](#documentation-index)
 for the source-controlled reference.
 
-Kagi divides a 60-bit object keyspace evenly among storage hosts in planner-managed deployments. It places replicated or erasure-coded chunks across failure domains, keeps authoritative metadata in Raft, and exposes the same storage substrate through object, namespace, and virtual-block abstractions. The project also includes a Monte Carlo topology planner, CUDA acceleration paths, failure/recovery control, lifecycle and immutability features, post-quantum authenticated internal traffic, and an embedded browser-based operations console.
+Kagi divides planned keyspace ranges evenly among storage hosts. The project also includes a Monte Carlo topology planner, CUDA acceleration paths, failure/recovery control, lifecycle and immutability features, post-quantum authenticated internal traffic, and an embedded browser-based operations console.
+
+[![Kagi architecture: client interfaces, leader routing, Raft metadata, distributed fragment storage and planning](docs/visual/architecture.svg)](docs/ARCHITECTURE.md)
+
+[Architecture](docs/ARCHITECTURE.md) · [Try the demo](#one-command-container-demo) · [Planner](docs/MONTECARLO.md) · [Web console](docs/WEB-CONSOLE.md)
+
+## See Kagi in action
+
+These short GIFs are captured from actual runs of Kagi 0.39.0 at
+[`d20e11a`](https://github.com/ckcameron/kagi-object-store/commit/d20e11a3f1fb11194982f077bc0b39cbe9a0752f).
+Playback is condensed; these are disposable labs, not production performance
+or physical failure-domain claims. No real data or credentials are shown.
+
+The previews below are still frames. Select a preview or its **Play GIF** link
+to open the original animation, or expand the optional gallery below.
+The static previews do not auto-play.
+
+### Configuration and placement planner
+
+[![Still from the real CPU planner run and validated deployment output](docs/media/stills/planner-still.png)](docs/media/planner.gif)
+
+[▶ Play planner GIF](docs/media/planner.gif)
+
+The seven-host, 42-disk example is planned with the reduced-confidence CPU
+preset; `inspect-plan` then validates the resulting deployment.
+[Planner documentation](docs/MONTECARLO.md) · [capture instructions](docs/media/README.md#configuration-and-placement-planner)
+
+### One-command container demo
+
+[![Still from actual CI replay of planning, seven-node quorum, I/O, recovery and cleanup](docs/media/stills/demo-still.png)](docs/media/demo.gif)
+
+[▶ Play demo GIF](docs/media/demo.gif)
+
+A condensed replay of the actual
+[successful Docker CI job](https://github.com/ckcameron/kagi-object-store/actions/runs/51953200459/job/160629494594):
+planner-to-cluster startup, authenticated I/O, repair, degraded quorum,
+restoration and teardown. The original timestamps are retained.
+[Demo guide](deploy/demo/README.md) · [capture provenance](docs/media/reproduce/demo/README.md)
+
+### Web operations console
+
+[![Refreshed web console on an actual seven-node native lab](docs/media/stills/console-refreshed-overview.png)](docs/WEB-CONSOLE.md#live-console-gallery)
+
+Previous visual theme, captured on the same version of Kagi runtime:
+
+[![Still from the live Kagi console tour of all eight tabs](docs/media/stills/console-overview.png)](docs/media/console.gif)
+
+[▶ Play console GIF](docs/media/console.gif) · [Browse all eight still screenshots](docs/WEB-CONSOLE.md#live-console-gallery)
+
+A live browser tour of the real seven-voter native demo: overview,
+performance, cluster management and layout controls, node task queues,
+object PUT/GET/DELETE and exploration, bucket lifecycle/retention, logs,
+and security/integrity. Object readback was byte-verified; a scrub was
+submitted and its task progress observed.
+[Web console documentation](docs/WEB-CONSOLE.md) · [capture provenance](docs/media/reproduce/console/README.md)
+
+### Larger cluster benchmark
+
+[![Still from the measured native object workload on a modeled twelve-host cluster](docs/media/stills/benchmark-still.png)](docs/media/benchmark.gif)
+
+[▶ Play benchmark GIF](docs/media/benchmark.gif)
+
+A portable optimized CPU release running 12 actual native node processes,
+72 directory-backed disks, four modeled sites and twelve racks. The workload
+uses concurrent native PUT and GET against multiple voters with verified
+SHA-256 readback and logical deletion. Throughput and latency are actual client
+wall-clock measurements on **one shared machine**, not hardware or multi-site
+performance claims. The initial 4 MiB native PUT attempt failed; the complete
+measured replay uses workloads up to 1 MiB.
+[Benchmark methodology and reproduction](docs/media/reproduce/benchmark/README.md) ·
+[raw measurements](docs/media/reproduce/benchmark/benchmark.json)
+
+<details>
+<summary>Play all four animated demos inline (collapse to stop viewing motion)</summary>
+
+**Configuration planner**
+
+![Actual planner execution and plan validation](docs/media/planner.gif)
+
+**One-command demo**
+
+![Actual seven-node CI demo replay](docs/media/demo.gif)
+
+**Web operations console**
+
+![Actual live console tour](docs/media/console.gif)
+
+**12-node benchmark**
+
+![Measured synthetic benchmark replay](docs/media/benchmark.gif)
+
+</details>
 
 ## What is in this edition
 
@@ -475,7 +572,10 @@ captures Linux `perf stat` counters when available, and runs the Criterion regre
 
 ## Design boundaries
 
-The planner is an engineering durability model, not a mathematical proof of a contractual durability SLA. Rare-event estimates should be calibrated against production failure traces and measured repair throughput before being used for contractual “nines.”
+> [!IMPORTANT]
+> The planner is an engineering durability model, not a mathematical proof of a contractual durability SLA. Rare-event estimates should be calibrated against production failure traces and measured repair throughput before being used for contractual “nines.”
+
+[![Quorum requires a separate majority even if data is reconstructable](docs/visual/quorum.svg)](docs/ARCHITECTURE.md#metadata-consistency)
 
 The repository includes integration boundaries for hypervisors, iSCSI, identity systems, and CUDA. Some of those rely on external operating-system/hypervisor tooling; Kagi keeps authoritative metadata, placement, and reservation state inside the cluster rather than treating those frontends as independent sources of truth.
 
@@ -490,6 +590,11 @@ Copyright (c) 2026 CK Cameron. Kagi source code, scripts, configuration examples
 The fileguard-derived security workspace and third-party dependencies retain their upstream licenses; see [Third-Party Notices](THIRD-PARTY-NOTICES.md). Generated validation logs are historical evidence, not new license declarations.
 
 ## One-command container demo
+
+[![Default one-command demo: build, plan, start, verify and clean](docs/visual/demo-lifecycle.svg)](deploy/demo/README.md)
+
+> [!TIP]
+> Start with the portable profile for a smaller CPU-only build. Use `up` to keep the demo running and `down` to remove its own resources.
 
 ```sh
 python3 scripts/kagi-demo                # full release, start, test, tear down

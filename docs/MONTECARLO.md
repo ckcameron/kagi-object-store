@@ -2,6 +2,8 @@
 
 # Monte Carlo Planner, Quick Wizard, and Erasure-Geometry Optimizer
 
+![Planner workflow: model failure domains, evaluate candidate placement and EC, validate deterministic tolerance and export the policy with equal host ranges](visual/planner-flow.svg)
+
 ## Purpose
 
 `kagi-config` turns physical failure domains into a deployable 60-bit Kagi
@@ -41,6 +43,10 @@ short topology questionnaire or decline it to enter the full configuration.
 
 ## From plan to running demo
 
+[![Verified CPU planner capture, still preview](media/stills/planner-still.png)](media/planner.gif)
+
+[Play the actual planner GIF](media/planner.gif) · [Capture details](media/README.md#configuration-and-placement-planner)
+
 ```sh
 python3 scripts/kagi-demo --plan kagi.generated.yaml --policy default up
 python3 scripts/kagi-demo down
@@ -57,7 +63,12 @@ test-only credentials and physical-vs-modeled failure domains.
 
 The planner rejects configurations with fewer than **6 servers total** or fewer than **6 disks on any server**. These limits are validated for wizard-generated and YAML-provided configurations.
 
-The topology needs at least two racks. Each policy must tolerate at least one
+> [!IMPORTANT]
+> The topology needs at least two racks. The six-host and six-disk minimums are
+> not a promise that the chosen failure budget is feasible, or that live metadata
+> quorum survives every modeled failure.
+
+Each policy must tolerate at least one
 concurrent failure of a disk, host, and rack. When the topology has multiple
 sites or network domains, each corresponding minimum is one. When there are
 exactly two sites, an operator can set `tolerate.sites: 0` and type

@@ -282,70 +282,32 @@ pub const INDEX_HTML: &str = concat!(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kagi Console</title>
 <style>
-:root{color-scheme:dark;--bg:#071019;--panel:#0d1a26;--panel2:#102333;--line:#1c3b4d;--text:#e8f6ff;--muted:#8cb2c7;--accent:#19d3e6;--accent2:#3388ff;--good:#3be28c;--warn:#ffc857;--bad:#ff667a}
-*{box-sizing:border-box}
-body{margin:0;background:radial-gradient(circle at 15% 0,#0c2d38 0,#071019 34%);color:var(--text);font:14px/1.45 Inter,ui-sans-serif,system-ui,sans-serif}
-.console-header{position:sticky;top:0;z-index:4;background:#071019}
-header{display:flex;align-items:center;gap:18px;padding:14px 22px;border-bottom:1px solid var(--line)}
-.brand{font-size:24px;font-weight:800;letter-spacing:.08em;color:var(--accent)}
-.sub,.muted{color:var(--muted)}
-main{padding:20px;display:grid;gap:16px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
-.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:12px;padding:14px}
-.kpi{font-size:26px;font-weight:750}
-h2{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:#bdefff;margin:0 0 10px}
-input,button,select,textarea{background:#07131d;color:var(--text);border:1px solid #28516a;border-radius:8px;padding:9px 10px}
-button{cursor:pointer;background:linear-gradient(180deg,#116c80,#0c5268);font-weight:700}
-button:hover{border-color:var(--accent)}
-table{width:100%;border-collapse:collapse}
-th,td{text-align:left;padding:8px;border-bottom:1px solid #173143;vertical-align:top}
-th{color:#9fe9f5}
-.tabs,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.tab.active{outline:2px solid var(--accent)}
-section[data-page]{display:none}
-section[data-page].active{display:block}
-.grow{flex:1;min-width:220px}
-pre{white-space:pre-wrap;overflow:auto;max-height:420px;background:#050b11;padding:12px;border-radius:8px;border:1px solid #183244}
-.badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#123246;color:#aeeefa}
-canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;border-radius:8px}
-.alert{border-left:3px solid var(--warn);padding:6px 9px;margin:5px 0;background:#0a141d}
-.protection-warning{background:#ffca56;color:#2c1700;padding:12px 22px;font-weight:700}
-.protection-warning.critical{background:#ff4857;color:#210409;border-bottom:3px solid #ffaab1;font-size:16px}
-.protection-warning p{margin:0}
-.protection-warning p+p{margin-top:6px}
-.ops-form{display:flex;flex-direction:column;gap:10px;min-width:0}
-.ops-form label{display:flex;flex-direction:column;gap:4px;min-width:0}
-.ops-form input,.ops-form select{width:100%}
-.ops-form .row label{flex:1;min-width:95px}
-.ops-form button:disabled{opacity:.5;cursor:not-allowed}
-.ops-scroll{overflow-x:auto}
-.ops-scroll table{min-width:680px}
-.ops-scroll progress{width:100%;min-width:100px;accent-color:var(--accent)}
-@media(max-width:600px){.ops-scroll th:nth-child(n+5),.ops-scroll td:nth-child(n+5){display:table-cell}}
-@media(max-width:600px){header{padding:12px}main{padding:12px}th:nth-child(n+5),td:nth-child(n+5){display:none}}
+"###,
+    include_str!("webui.css"),
+    r###"
 </style>
 </head>
 <body>
 <div class="console-header">
 <header>
-  <div class="brand">KAGI</div>
-  <div><b>Distributed Object Storage Console</b><div id="node" class="sub">loading…</div></div>
-  <div style="margin-left:auto"><div id="status" class="badge" role="status" aria-live="polite">connecting</div><div id="connectionDetail" class="muted" role="status"></div></div>
+  <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 2 36 11v18L20 38 4 29V11z"/><path d="m4 11 16 9 16-9M20 20v18"/><circle cx="20" cy="16" r="4" fill="#09151f"/><path d="M20 20v6"/></svg>KAGI</div>
+  <div class="console-title"><b>Distributed Object Storage Console</b><div id="node" class="sub">loading…</div></div>
+  <div class="connection"><div id="status" class="badge" data-state="connecting" role="status" aria-live="polite">connecting</div><div id="connectionDetail" class="muted" role="status"></div></div>
 </header>
 <div id="protectionWarning" class="protection-warning" role="status" hidden></div>
 </div>
 <noscript><p class="alert">This console requires JavaScript. Enable it and reload the page.</p></noscript>
 <main>
-<div class="tabs">
-  <button class="tab active" data-tab="overview">Overview</button>
-  <button class="tab" data-tab="performance">Performance</button>
-  <button class="tab" data-tab="cluster">Cluster management</button>
-  <button class="tab" data-tab="tasks">Node tasks</button>
-  <button class="tab" data-tab="objects">Objects</button>
-  <button class="tab" data-tab="buckets">Buckets & Lifecycle</button>
-  <button class="tab" data-tab="logs">Logs</button>
-  <button class="tab" data-tab="security">Security & Integrity</button>
-</div>
+<nav class="tabs" aria-label="Console navigation">
+  <button class="tab active" data-tab="overview" aria-pressed="true" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>Overview</button>
+  <button class="tab" data-tab="performance" aria-pressed="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 19V5m0 14h18M5 14l5-5 4 4 6-8"/></svg>Performance</button>
+  <button class="tab" data-tab="cluster" aria-pressed="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="2" width="6" height="5" rx="1"/><rect x="2" y="17" width="6" height="5" rx="1"/><rect x="16" y="17" width="6" height="5" rx="1"/><path d="M12 7v5M5 17v-5h14v5"/></svg>Cluster management</button>
+  <button class="tab" data-tab="tasks" aria-pressed="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="m7 8 1 1 2-2m3 2h4m-10 5 1 1 2-2m3 2h4"/></svg>Node tasks</button>
+  <button class="tab" data-tab="objects" aria-pressed="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m12 2 10 5-10 5L2 7l10-5zM2 7v10l10 5 10-5V7M12 12v10"/></svg>Objects</button>
+  <button class="tab" data-tab="buckets" aria-pressed="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></svg>Buckets & Lifecycle</button>
+  <button class="tab" data-tab="logs" aria-pressed="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M5 2h10l4 4v16H5zM15 2v5h4M8 11h8m-8 4h8m-8 4h5"/></svg>Logs</button>
+  <button class="tab" data-tab="security" aria-pressed="false" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m12 2 9 4v6c0 5-4 9-9 10-5-1-9-5-9-10V6zM8 12l3 3 5-6"/></svg>Security & Integrity</button>
+</nav>
 
 <section data-page="overview" class="active">
   <div id="kpis" class="grid"></div>
@@ -378,7 +340,7 @@ canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;borde
     </div>
     <div id="perfTable"></div>
   </div>
-  <div class="card"><h2>Keyspace throughput history</h2><canvas id="perfChart" width="1200" height="220"></canvas></div>
+  <div class="card"><h2>Keyspace throughput history</h2><div class="chart-legend"><span><i aria-hidden="true"></i>Read</span><span><i class="write" aria-hidden="true"></i>Write</span></div><canvas id="perfChart" width="1200" height="220"></canvas></div>
   <div class="card"><h2>Current errors and alerts</h2><div id="perfAlerts" class="muted">No current alerts.</div></div>
 </section>
 
@@ -416,7 +378,7 @@ canvas{width:100%;height:220px;background:#050b11;border:1px solid #183244;borde
 </section>
 
 <section data-page="security">
-  <div class="card"><h2>Security and integrity findings</h2><button id="refreshAudit">Refresh</button><pre id="auditFindings"></pre></div>
+  <div class="card"><h2>Security and integrity findings</h2><button id="refreshAudit">Refresh</button><div id="auditFindings" class="audit-findings"></div></div>
   <div class="card"><h2>Live node events</h2><p id="eventsConnection" class="muted" role="status">Not connected.</p><pre id="securityEvents"></pre></div>
 </section>
 "###,
@@ -454,15 +416,19 @@ const overview=KagiConsoleTransport.singleFlight(async function(){
     let d=await api('/ui/api/summary'),t=d.local.telemetry||{};
     q('#node').textContent=d.local.node_id+' · '+d.local.role+' · '+d.local.site+'/'+d.local.rack;
     showProtectionWarnings(d.protection);
-    q('#status').textContent='online';
+    q('#status').textContent='online';q('#status').dataset.state='online';
     q('#connectionDetail').textContent='';
     startEventStream();
-    q('#kpis').innerHTML=[
-      ['Objects',fmt(d.cluster.objects)],['Logical data',bytes(d.cluster.logical_bytes)],
-      ['Physical data',bytes(d.cluster.physical_bytes)],['Capacity',bytes(d.cluster.capacity_bytes)],
-      ['Fragments',fmt(d.cluster.fragments)],['Healthy resources',fmt(d.cluster.healthy_resources)],
-      ['Read',rate(t.total_read_bytes_per_second)],['Write',rate(t.total_write_bytes_per_second)]
-    ].map(x=>'<div class=card><div class=muted>'+x[0]+'</div><div class=kpi>'+x[1]+'</div></div>').join('');
+    q('#kpis').replaceChildren(...[
+      ['Objects',fmt(d.cluster.objects),'teal'],['Logical data',bytes(d.cluster.logical_bytes),'blue'],
+      ['Physical data',bytes(d.cluster.physical_bytes),'violet'],['Capacity',bytes(d.cluster.capacity_bytes),'blue'],
+      ['Fragments',fmt(d.cluster.fragments),'violet'],['Healthy resources',fmt(d.cluster.healthy_resources),'green'],
+      ['Read',rate(t.total_read_bytes_per_second),'teal'],['Write',rate(t.total_write_bytes_per_second),'blue']
+    ].map(([name,value,tone])=>{
+      const tile=document.createElement('div'),label=document.createElement('div'),metric=document.createElement('div');
+      tile.className='card metric-card tone-'+tone;label.className='muted';label.textContent=name;
+      metric.className='kpi';metric.textContent=value;tile.append(label,metric);return tile;
+    }));
     const table=document.createElement('table'),head=document.createElement('tr');
     for(const key of ['Node','Role','Site / rack','Read','Write','IOPS','Load']){
       const th=document.createElement('th');th.textContent=key;head.append(th);
@@ -478,7 +444,7 @@ const overview=KagiConsoleTransport.singleFlight(async function(){
       table.append(tr);
     }
     q('#nodes').replaceChildren(table);
-  }catch(e){q('#status').textContent='offline / stale';q('#connectionDetail').textContent=e.message}
+  }catch(e){q('#status').textContent='offline / stale';q('#status').dataset.state='offline';q('#connectionDetail').textContent=e.message}
 });
 
 function latestSamples(data){
@@ -728,7 +694,24 @@ async function saveBucket(){
   finally{button.disabled=false}
 }
 const logs=KagiConsoleTransport.singleFlight(async function(){try{let d=await api('/ui/api/logs?scope='+q('#logScope').value);q('#logs').textContent=d.lines.join('\n')}catch(e){q('#logs').textContent=e.message}});
-async function securityAudit(){try{const d=await api('/v1/monitor/audit');q('#auditFindings').textContent=d.findings.map(f=>f.severity.toUpperCase()+' · '+f.resource+' · '+f.message+'\n'+f.recommendation).join('\n\n')}catch(e){q('#auditFindings').textContent=e.message}}
+async function securityAudit(){
+  const findings=q('#auditFindings');
+  try{
+    const d=await api('/v1/monitor/audit');
+    if(!d.findings.length){findings.textContent='No findings returned.';return}
+    findings.replaceChildren(...d.findings.map(f=>{
+      const item=document.createElement('div'),heading=document.createElement('div'),tag=document.createElement('span');
+      const message=document.createElement('p'),recommendation=document.createElement('p');
+      const severity=String(f.severity||'unknown').toLowerCase();
+      item.className='audit-item';item.dataset.severity=['critical','error','warning','info'].includes(severity)?severity:'unknown';
+      heading.className='audit-heading';tag.className='state-label';tag.dataset.tone=severity==='critical'||severity==='error'?'bad':severity==='warning'?'warn':'info';
+      tag.textContent=severity.toUpperCase();heading.append(tag);
+      const resource=document.createElement('strong');resource.textContent=String(f.resource??'');heading.append(resource);
+      message.textContent=String(f.message??'');recommendation.className='muted';recommendation.textContent=String(f.recommendation??'');
+      item.append(heading,message,recommendation);return item;
+    }));
+  }catch(e){findings.textContent=e.message}
+}
 
 q('#refreshAudit').addEventListener('click',securityAudit);
 q('#refreshPerf').addEventListener('click',refreshPerformance);
@@ -752,7 +735,7 @@ function startEventStream(){
       if(['warning','error','critical'].includes(d.severity)){
         const alerts=q('#perfAlerts'),item=document.createElement('div');
         if(alerts.classList.contains('muted')){alerts.classList.remove('muted');alerts.textContent=''}
-        item.className='alert';
+        item.className='alert';item.dataset.severity=d.severity;
         item.textContent=d.severity.toUpperCase()+' · '+d.category+' · '+d.resource+' · '+d.message;
         alerts.prepend(item);
         if(alerts.childElementCount>100)alerts.lastElementChild.remove();
@@ -761,7 +744,7 @@ function startEventStream(){
     eventSource.addEventListener('gap',e=>{q('#securityEvents').textContent+='\nEvent gap: '+e.data});
   }catch(e){status.textContent='Live events unavailable: '+e.message}
 }
-document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('section[data-page]').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.querySelector('[data-page="'+b.dataset.tab+'"]').classList.add('active');if(b.dataset.tab==='performance')refreshPerformance();if(b.dataset.tab==='objects')objects();if(b.dataset.tab==='buckets')buckets();if(b.dataset.tab==='logs')logs();if(b.dataset.tab==='security')securityAudit()}));
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>{x.classList.remove('active');x.setAttribute('aria-pressed','false')});document.querySelectorAll('section[data-page]').forEach(x=>x.classList.remove('active'));b.classList.add('active');b.setAttribute('aria-pressed','true');document.querySelector('[data-page="'+b.dataset.tab+'"]').classList.add('active');if(b.dataset.tab==='performance')refreshPerformance();if(b.dataset.tab==='objects')objects();if(b.dataset.tab==='buckets')buckets();if(b.dataset.tab==='logs')logs();if(b.dataset.tab==='security')securityAudit()}));
 q('#search').addEventListener('click',objects);
 q('#putObject').addEventListener('click',()=>objectOperation('PUT'));
 q('#getObject').addEventListener('click',()=>objectOperation('GET'));

@@ -52,9 +52,15 @@ const KagiClusterConsole = (() => {
     return el;
   };
   const setText = (id, value) => { byId(id).textContent = value; };
-  const card = (name, value) => {
-    const el = create('div', undefined, 'card');
+  const card = (name, value, tone = 'teal') => {
+    const el = create('div', undefined, 'card metric-card tone-' + tone);
     el.append(create('div', name, 'muted'), create('div', value, 'kpi'));
+    return el;
+  };
+  // Color is supplementary: the full textual role/state always remains visible.
+  const stateLabel = (value, tone) => {
+    const el = create('span', value, 'state-label');
+    el.dataset.tone = tone;
     return el;
   };
   const table = (headings, rows) => {
@@ -122,6 +128,7 @@ const KagiClusterConsole = (() => {
     replaceOptions(byId('membershipNode'), candidates);
     replaceOptions(byId('capacityHost'), asArray(snapshot?.storage_hosts).map(nodeId).filter(Boolean).sort());
     byId('membershipSubmit').disabled = !!reason || !candidates.length;
+    byId('membershipSubmit').dataset.destructive = String(byId('membershipAction').value === 'remove');
     setText('membershipHint', reason || (candidates.length ? 'The server validates current membership, failure budget and quorum before committing.' : 'No eligible nodes for this action.'));
     const layout = snapshot?.layout;
     const canAdd = layout?.can_add_directory_disk === true;
@@ -147,14 +154,14 @@ const KagiClusterConsole = (() => {
   function renderCluster(data) {
     const raft = data.raft || {}, voters = voterIds(data), reachable = voters.filter(id => isReachable(lookupNode(data,id))).length;
     const summary = [
-      ['Leader', label(raft.leader)],
-      ['Local node / role', label(raft.node_id) + ' / ' + label(raft.role)],
-      ['Reachable voter summaries', reachable + ' / ' + voters.length],
-      ['Votes required', fmtNumber(raft.quorum)],
-      ['Raft term', fmtNumber(raft.term)],
-      ['Commit index', fmtNumber(raft.commit_index)],
-      ['Placement epoch', fmtNumber(data.layout?.placement_epoch)],
-      ['Membership transition', raft.joint === true ? 'Joint' : 'Stable']
+      ['Leader', label(raft.leader), raft.leader ? 'teal' : 'amber'],
+      ['Local node / role', label(raft.node_id) + ' / ' + label(raft.role), 'blue'],
+      ['Reachable voter summaries', reachable + ' / ' + voters.length, reachable === voters.length && voters.length ? 'green' : 'amber'],
+      ['Votes required', fmtNumber(raft.quorum), 'blue'],
+      ['Raft term', fmtNumber(raft.term), 'violet'],
+      ['Commit index', fmtNumber(raft.commit_index), 'violet'],
+      ['Placement epoch', fmtNumber(data.layout?.placement_epoch), 'teal'],
+      ['Membership transition', raft.joint === true ? 'Joint' : 'Stable', raft.joint === true ? 'amber' : 'blue']
     ];
     byId('clusterQuorum').replaceChildren(...summary.map(x => card(...x)));
     const protection = data.protection ?? raft.protection;
@@ -171,8 +178,12 @@ const KagiClusterConsole = (() => {
       const tasks = create('button','View tasks');
       tasks.type = 'button';
       tasks.addEventListener('click', () => { openNode(id); });
-      return [id, voteSet.has(id) ? 'Voter' : 'Not a voter', isReachable(n) ? 'Reachable' : 'Unavailable',
-        label(n?.role), label(host?.site ?? n?.site) + ' / ' + label(host?.rack ?? n?.rack),
+      const reachable = isReachable(n);
+      const role = label(n?.role);
+      return [id, voteSet.has(id) ? 'Voter' : 'Not a voter',
+        stateLabel(reachable ? 'Reachable' : 'Unavailable', reachable ? 'good' : 'bad'),
+        stateLabel(role, role === 'leader' ? 'good' : role === 'follower' ? 'info' : 'warn'),
+        label(host?.site ?? n?.site) + ' / ' + label(host?.rack ?? n?.rack),
         host ? asArray(host.disks).length : null, tasks];
     });
     byId('clusterRoster').replaceChildren(table(['Node','Metadata','Reachability','Role','Site / rack','Disks','Tasks'],rows));
@@ -194,7 +205,9 @@ const KagiClusterConsole = (() => {
         bar.setAttribute('aria-label',info.text);
         progress.append(bar);
       }
-      return [task.kind, task.state, task.source, task.target, progress, relativeTime(task.queued_at_unix_ms ?? task.started_at_unix_ms),
+      const tone = task.state === 'completed' ? 'good' : task.state === 'failed' ? 'bad' :
+        task.state === 'running' ? 'info' : 'warn';
+      return [task.kind, stateLabel(task.state, tone), task.source, task.target, progress, relativeTime(task.queued_at_unix_ms ?? task.started_at_unix_ms),
         relativeTime(task.finished_at_unix_ms), task.message ?? task.id];
     });
     root.replaceChildren(table(['Operation','State','Source','Target','Progress','Queued / started','Finished','Detail / task ID'], rows));
@@ -215,10 +228,10 @@ const KagiClusterConsole = (() => {
     const t = n.tasks, m = n.maintenance || {};
     setText('tasksConnection', id + ' · ' + label(n.role) + ' · refreshed ' + new Date().toLocaleTimeString());
     byId('tasksSummary').replaceChildren(
-      card('Queued', Array.isArray(t.queued) ? t.queued.length : 'Unknown'),
-      card('Running', Array.isArray(t.running) ? t.running.length : 'Unknown'),
-      card('Foreground requests', fmtNumber(m.foreground_active)),
-      card('Active maintenance permits', fmtNumber(m.maintenance_active))
+      card('Queued', Array.isArray(t.queued) ? t.queued.length : 'Unknown', 'amber'),
+      card('Running', Array.isArray(t.running) ? t.running.length : 'Unknown', 'blue'),
+      card('Foreground requests', fmtNumber(m.foreground_active), 'teal'),
+      card('Active maintenance permits', fmtNumber(m.maintenance_active), 'violet')
     );
     const policies=Object.entries(m.operations||{});
     byId('tasksPolicies').replaceChildren(policies.length ?

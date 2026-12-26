@@ -1,0 +1,57 @@
+<?xml version="1.0" ?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="641" viewBox="0 0 1000 641" role="img" aria-labelledby="title desc">
+  <!-- SPDX-License-Identifier: CC-BY-NC-SA-4.0 -->
+  <title id="title">Kagi architecture: interfaces, metadata, data and planning planes</title>
+  <desc id="desc">Native REST, S3 subset, namespace/ACL, virtual blocks and the console share the runtime. Leader-dependent requests route to the known leader. The Raft metadata plane commits authoritative state; the data plane stores checksum-protected and encrypted replication or erasure-coded fragments across modeled failure domains. The deployment planner produces validated placement policy and equal host ranges. Data reconstruction and live Raft quorum are separate conditions.</desc>
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#0c1726"/>
+      <stop offset="1" stop-color="#112b3b"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#29465b" opacity=".24" stroke-width="1"/>
+    </pattern>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6.2" refY="3.5" orient="auto">
+      <path d="M0 0L7 3.5L0 7" fill="#63e4d0"/>
+    </marker>
+  </defs>
+  <rect width="1000" height="641" fill="url(#back)" rx="18"/>
+  <rect width="1000" height="641" fill="url(#grid)" rx="18"/>
+  <rect x="1" y="1" width="998" height="639" rx="17" fill="none" stroke="#385269" stroke-width="2"/>
+  <text x="36" y="38" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="16" font-weight="700" text-anchor="start">01  /  RUNTIME ARCHITECTURE</text>
+  <text x="36" y="83" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="38" font-weight="700" text-anchor="start">One substrate. Separate responsibilities.</text>
+  <text x="36" y="114" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="21" font-weight="400" text-anchor="start">Conceptual view of metadata, object data, and the deployment planner.</text>
+  <rect x="36" y="137" width="928" height="71" rx="14" fill="#14263a" stroke="#30475d" stroke-width="1.6"/>
+  <rect x="49" y="152" width="174" height="40" rx="9" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="136" y="178" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="middle">Native REST</text>
+  <rect x="230" y="152" width="174" height="40" rx="9" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="317" y="178" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="middle">S3 subset</text>
+  <rect x="411" y="152" width="174" height="40" rx="9" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="498" y="178" fill="#a9b8ff" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="middle">Namespace / ACL</text>
+  <rect x="592" y="152" width="174" height="40" rx="9" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="679" y="178" fill="#a9b8ff" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="middle">Virtual blocks</text>
+  <rect x="773" y="152" width="174" height="40" rx="9" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="860" y="178" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="17" font-weight="600" text-anchor="middle">Web console</text>
+  <path d="M500 208 L500 237" stroke="#63e4d0" stroke-width="2.8" fill="none" marker-end="url(#arrow)"/>
+  <rect x="250" y="241" width="500" height="67" rx="12" fill="#14413f" stroke="#63e4d0" stroke-width="2"/>
+  <text x="500" y="269" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="23" font-weight="700" text-anchor="middle">Leader-dependent requests → leader</text>
+  <text x="500" y="291" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="17" font-weight="400" text-anchor="middle">One-hop routing; authorization at leader</text>
+  <path d="M500 308V332H258V357" stroke="#63e4d0" stroke-width="2.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M500 332H742V357" stroke="#63e4d0" stroke-width="2.5" fill="none" marker-end="url(#arrow)"/>
+  <rect x="36" y="361" width="444" height="172" rx="14" fill="#202e4c" stroke="#6576bc" stroke-width="1.6"/>
+  <text x="57" y="394" fill="#a9b8ff" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="20" font-weight="700" text-anchor="start">METADATA PLANE</text>
+  <text x="57" y="428" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="28" font-weight="700" text-anchor="start">Raft voter majority</text>
+  <text x="57" y="455" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Manifests · version history · placement</text>
+  <text x="57" y="482" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Membership · lifecycle · volume maps</text>
+  <text x="57" y="510" fill="#a9b8ff" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="600" text-anchor="start">Commit / apply fence for mutations</text>
+  <rect x="520" y="361" width="444" height="172" rx="14" fill="#163b3f" stroke="#438d8d" stroke-width="1.6"/>
+  <text x="541" y="394" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="20" font-weight="700" text-anchor="start">DATA PLANE</text>
+  <text x="541" y="428" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="27" font-weight="700" text-anchor="start">Replicate or encode fragments</text>
+  <text x="541" y="455" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Routed across site / rack / host / disk</text>
+  <text x="541" y="482" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">Checksum · encryption · recovery</text>
+  <text x="541" y="510" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="600" text-anchor="start">RS · LRC v1 · MSR · CLAY</text>
+  <rect x="36" y="554" width="928" height="70" rx="14" fill="#0c1726" stroke="#30475d" stroke-width="1.6"/>
+  <text x="57" y="584" fill="#63e4d0" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" text-anchor="start">PLANNING PLANE</text>
+  <text x="249" y="584" fill="#edf5fc" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="20" font-weight="400" text-anchor="start">kagi-config → validated topology, policy and equal host ranges</text>
+  <text x="57" y="608" fill="#afc4d7" font-family="system-ui,Segoe UI,Arial,sans-serif" font-size="18" font-weight="400" text-anchor="start">The planner models durability; actual service still needs live metadata quorum.</text>
+</svg>

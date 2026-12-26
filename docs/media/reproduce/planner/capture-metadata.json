@@ -1,0 +1,21 @@
+{
+  "command": [
+    "kagi-config",
+    "--config",
+    "topology.json",
+    "--output",
+    "planner.yaml",
+    "--join-key-output",
+    "planner.join.key",
+    "--run-mode",
+    "quick30",
+    "--mc-backend",
+    "cpu",
+    "--progress-interval-ms",
+    "50"
+  ],
+  "exit_code": 0,
+  "elapsed_seconds": 32.40428388699979,
+  "progress_snapshots": 314,
+  "summary": "Plan format       7\nTopology          7 hosts / 42 disks\nKeyspace          60 bits / 7 host ranges\nSelected policy   default: type=reed_solomon k=2 m=4\nProtection        6 fragments | 3.00x nominal overhead\nFailure budget    tolerance_validated=true\nOptimizer         cpu-rayon | quick30 (reduced-confidence preset)\nSimulation        32 candidates | 12,000 trials/candidate\nOutput            planner.yaml (21,393 bytes)\n"
+}
