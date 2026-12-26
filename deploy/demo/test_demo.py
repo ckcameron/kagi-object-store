@@ -35,6 +35,8 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(len(c["metadata"]["peers"]), 5)
         self.assertEqual(len(c["post_quantum"]["peer_public_keys"]), 5)
         self.assertTrue(c["post_quantum"]["required"])
+        self.assertEqual(c["web_console"]["object_unix_identities"],
+                         {"admin": {"uid": 1000, "gids": [1000]}})
 
     def test_full_default_and_portable_opt_out(self):
         for profile in ("full", "portable"):
@@ -236,6 +238,74 @@ class DemoTest(unittest.TestCase):
             self.assertEqual(credential["buckets"], ["kagi-demo"])
             self.assertEqual(credential["uid"], 1000)
             self.assertNotEqual(secret, "join")
+
+    def test_s3_bucket_retries_503_on_reobserved_leader(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        native = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        s3 = {"node1": "https://127.0.0.1:12347", "node2": "https://127.0.0.1:12348"}
+        owned = b'<Error xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Code>BucketAlreadyOwnedByYou</Code></Error>'
+        with patch.object(example, "endpoints", return_value=s3), \
+             patch.object(example, "ready", return_value=("node2", native)) as ready, \
+             patch.object(example, "s3_request", side_effect=[(503, b""), (409, owned)]) as signed, \
+             patch.object(demo.time, "sleep"):
+            self.assertEqual(example.s3_create_bucket("node1", native), ("node2", native, s3["node2"]))
+            self.assertEqual(signed.call_count, 2)
+            self.assertEqual(signed.call_args_list[0].args, (s3["node1"], "/kagi-demo", "PUT"))
+            self.assertEqual(signed.call_args_list[1].args, (s3["node2"], "/kagi-demo", "PUT"))
+            self.assertEqual(ready.call_count, 1)
+            self.assertLessEqual(ready.call_args.kwargs["timeout"], 10)
+
+    def test_s3_bucket_fails_fast_or_exhausts_503_retries(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoint = "https://127.0.0.1:12345"
+        endpoints = {"node1": endpoint}
+        for code, body, expected_calls in [
+            (403, b"", 1), (409, b"<Error><Code>BucketAlreadyExists</Code></Error>", 1),
+            (409, b"malformed", 1), (503, b"", 4),
+        ]:
+            with self.subTest(code=code, body=body), \
+                 patch.object(example, "endpoints", return_value=endpoints), \
+                 patch.object(example, "ready", return_value=("node1", endpoints)) as ready, \
+                 patch.object(example, "s3_request", return_value=(code, body)) as signed, \
+                 patch.object(demo.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
+                    example.s3_create_bucket("node1", endpoints)
+                self.assertEqual(signed.call_count, expected_calls)
+                self.assertEqual(ready.call_count, expected_calls - 1)
+
+    def test_s3_smoke_uses_recovered_leader_and_does_not_retry_object_put(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        native = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}
+        s3 = "https://127.0.0.1:12348"
+        denied = urllib.error.HTTPError(s3, 403, "unsigned", {}, None)
+        with patch.object(example, "check_curl"), \
+             patch.object(example, "s3_create_bucket", return_value=("node2", native, s3)), \
+             patch.object(example, "request", side_effect=denied), \
+             patch.object(example, "s3_request", side_effect=[(200, b""), (200, b"Kagi authenticated S3 demo\n"),
+                                                              (204, b""), (404, b"")]) as signed:
+            # Endpoint is returned by the bucket setup, independent of the native URL.
+            self.assertEqual(example.s3_smoke("node1", native), ("node2", native))
+            self.assertTrue(all(call.args[0] == s3 for call in signed.call_args_list))
+        with patch.object(example, "check_curl"), \
+             patch.object(example, "s3_create_bucket", return_value=("node2", native, s3)), \
+             patch.object(example, "request", side_effect=denied), \
+             patch.object(example, "s3_request", return_value=(503, b"")) as signed:
+            with self.assertRaisesRegex(RuntimeError, "Authenticated S3 PUT failed: HTTP 503"):
+                example.s3_smoke("node1", native)
+            signed.assert_called_once()
+
+    def test_s3_bucket_retry_deadline(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoint = "https://127.0.0.1:12345"
+        endpoints = {"node1": endpoint}
+        with patch.object(example, "endpoints", return_value=endpoints), \
+             patch.object(example, "ready") as ready, \
+             patch.object(example, "s3_request", return_value=(503, b"")) as signed, \
+             patch.object(demo.time, "monotonic", side_effect=[0, 0, 11]):
+            with self.assertRaisesRegex(RuntimeError, "timed out after HTTP 503"):
+                example.s3_create_bucket("node1", endpoints)
+            signed.assert_called_once()
+            ready.assert_not_called()
 
     def test_ready_requires_stable_metadata_budget(self):
         example = demo.Demo(Path("/tmp/kagi-demo-test"), 10,

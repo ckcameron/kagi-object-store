@@ -118,7 +118,11 @@ leader's loopback port and CA path after `up` or `status`. The S3 access and
 secret keys are randomly generated for this disposable cluster and stored
 together in the owner-only `s3-client.curl` config alongside the TLS settings.
 They are scoped to the `kagi-demo` bucket and Unix identity 1000:1000.
-After `up`, the bucket already exists. Substitute the S3 endpoint printed by
+After `up`, the bucket already exists. During voter restoration, the smoke test
+rechecks Raft agreement and retries only the idempotent bucket-create request on
+HTTP 503 (at most three retries within a 30-second budget). Authentication errors,
+unrelated conflicts, and failed object operations remain hard failures.
+Substitute the S3 endpoint printed by
 `status`:
 
 ```sh

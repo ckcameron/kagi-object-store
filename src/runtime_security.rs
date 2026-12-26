@@ -414,6 +414,7 @@ fn object_resource(path: &str) -> Option<(String, Option<u64>)> {
         "/v1/repair/",
         "/v1/scrub/",
         "/ui/api/object/",
+        "/ui/api/object-data/",
     ] {
         if let Some(key) = decoded.strip_prefix(prefix) {
             return Some((key.into(), None));
@@ -466,6 +467,15 @@ pub async fn gate(State(st): State<V6State>, request: Request, next: Next) -> Re
             .await
             .and_then(|m| m.fs)
             .is_some_and(|m| m.privileged);
+        if path.starts_with("/ui/api/object-data/")
+            && request.headers().contains_key("x-kagi-privileged")
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                "console object privilege cannot be supplied by clients",
+            )
+                .into_response();
+        }
         let requested_privileged = request
             .headers()
             .get("x-kagi-privileged")
@@ -482,7 +492,7 @@ pub async fn gate(State(st): State<V6State>, request: Request, next: Next) -> Re
             if path.starts_with("/v1/metadata/")
                 || path.starts_with("/v1/object-versions/")
                 || path.starts_with("/v1/fs/")
-                || path.starts_with("/ui/")
+                || path.starts_with("/ui/api/object/")
             {
                 OP_GETATTR
             } else {
@@ -555,6 +565,10 @@ mod tests {
     fn encoded_keys_and_versions_use_same_policy_identity() {
         assert_eq!(
             object_resource("/v1/object/secret%2Fitem"),
+            Some(("secret/item".into(), None))
+        );
+        assert_eq!(
+            object_resource("/ui/api/object-data/secret%2Fitem"),
             Some(("secret/item".into(), None))
         );
         assert_eq!(
