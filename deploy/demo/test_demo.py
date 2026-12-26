@@ -327,6 +327,64 @@ class DemoTest(unittest.TestCase):
         headers = {"x-kagi-request-admission": "rejected"} if rejected else {}
         return urllib.error.HTTPError(endpoint, code, "test", headers, io.BytesIO(detail))
 
+    def test_transient_post_maintenance_read_stays_on_follower_and_never_retries_tasks(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        example.plan = {"protection": {"type": "reed_solomon", "k": 2, "m": 4}}
+        endpoints = {h["id"]: f"https://127.0.0.1:{12340+i}" for i, h in enumerate(example.hosts.values())}
+        first, second = list(endpoints)[:2]
+        submitted = []
+        reads = []
+        data = b"maintenance must preserve these bytes"
+        key = "welcome-demo-test"
+        tasks = []
+
+        def request(endpoint, path, method="GET", body=None, *, auth=None, **kwargs):
+            if path == "/ui/api/cluster":
+                if auth is None:
+                    raise self.smoke_http_error(endpoint, 401)
+                return json.dumps({
+                    "can_admin": True, "raft": {"leader": first, "voters": list(endpoints),
+                                                "quorum": len(endpoints)//2+1},
+                    "storage_hosts": [], "layout": {"planned": True, "can_add_directory_disk": False,
+                                                     "placement_epoch": 0},
+                    "nodes": [{"node_id": node, "tasks": {"recent": tasks}} for node in endpoints],
+                }).encode()
+            if path.startswith("/ui/api/cluster/"):
+                operation = path.rsplit("/",1)[-1]
+                if auth is None:
+                    raise self.smoke_http_error(endpoint, 401)
+                if operation in ("membership","capacity","rebalance"):
+                    raise self.smoke_http_error(endpoint, 409)
+                self.assertEqual(method, "POST")
+                submitted.append(operation)
+                task = {"id": operation+"-task", "state": "completed", "completed_units": 1}
+                tasks.append(task)
+                return json.dumps({"id": task["id"]}).encode()
+            self.assertEqual(path, "/v1/object/"+key)
+            self.assertEqual(method,"GET")
+            reads.append(endpoint)
+            if len(reads) == 1:
+                raise self.smoke_http_error(endpoint,503,b"metadata read quorum unavailable")
+            return data
+
+        with patch.object(demo, "read_text", return_value="test-password"), \
+             patch.object(example, "request", side_effect=request), \
+             patch.object(example, "ready", side_effect=[(first,endpoints),(first,endpoints),(second,endpoints)]), \
+             patch.object(demo.time, "sleep"):
+            self.assertEqual(example.check_cluster_management(endpoints[second],first,endpoints,key,data),
+                             (second,endpoints))
+        self.assertEqual(submitted,["scrub","repair"])
+        self.assertEqual(reads,[endpoints[second],endpoints[first]])
+
+    def test_follower_read_recovery_never_silently_falls_back_to_leader(self):
+        example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
+        endpoints = {"node1":"https://127.0.0.1:12345"}
+        with patch.object(example,"request") as request:
+            with self.assertRaisesRegex(RuntimeError,"No distinct follower"):
+                example.committed_smoke_read("/v1/object/key","node1",endpoints,
+                                             demo.time.monotonic()+10,via_follower=True)
+            request.assert_not_called()
+
     def test_final_delete_rechecks_leadership_and_retries_only_explicit_rejection(self):
         example = demo.Demo(Path("/tmp/kagi-demo-test"), 10)
         endpoints = {"node1": "https://127.0.0.1:12345", "node2": "https://127.0.0.1:12346"}

@@ -13,10 +13,10 @@ use crate::{
     pq::{LocalPqIdentity, TrustedPqKey},
     recovery::ResourceHealth,
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::PathBuf,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -149,6 +149,9 @@ pub enum NamespaceMutation {
 /// topology, snapshots, and block-volume metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum MetadataCommand {
+    /// Establish a committed entry in a newly elected term before reads.
+    /// This advances only the applied index, never the object/namespace state.
+    Noop,
     S3 {
         mutation: crate::s3::Mutation,
     },
@@ -492,6 +495,7 @@ impl MetadataStore {
             return Ok(());
         }
         match cmd {
+            MetadataCommand::Noop => {}
             MetadataCommand::NamespaceTransaction { txid: _, mutations } => {
                 for m in mutations {
                     apply_namespace_mutation(&mut s, m);
@@ -1073,6 +1077,12 @@ impl RaftNode {
     /// aligned with log order. Joint membership requires a majority of both voter sets.
     pub async fn propose(&self, cmd: MetadataCommand) -> Result<u64> {
         let _guard = self.proposal_lock.lock().await;
+        self.propose_locked(cmd).await
+    }
+
+    // Caller must hold proposal_lock. Also used for the lazy, single-per-term
+    // read fence below, avoiding reentrancy through the public propose method.
+    async fn propose_locked(&self, cmd: MetadataCommand) -> Result<u64> {
         if !self.is_leader().await {
             bail!("not raft leader; leader={:?}", *self.leader.read().await)
         }
@@ -1169,61 +1179,149 @@ impl RaftNode {
         Ok(entry.index)
     }
 
-    /// Confirm this node still leads the current term and a quorum has acknowledged at
-    /// least the requested commit index.
-    pub async fn linearizable_barrier(&self, index: u64) -> Result<()> {
-        if !self.is_leader().await {
-            bail!("not raft leader")
+    /// The retained log is the authority for a committed index's term. This
+    /// implementation does not yet compact logs into Raft snapshots; a missing
+    /// committed entry is invalid, not evidence for a successful read fence.
+    fn committed_term(p: &PersistentRaft) -> Result<Option<u64>> {
+        if p.commit_index == 0 {
+            return Ok(None);
         }
-        let p = self.persistent.read().await.clone();
-        if p.commit_index < index {
-            bail!("requested barrier index is not committed")
-        }
-        let mut acked = std::collections::BTreeSet::new();
-        acked.insert(self.node_id.clone());
-        let members = self.membership().await;
-        let joint = self.joint().await;
-        let peers: Vec<_> = if let Some(j) = &joint {
-            let mut m = j.old.voters.clone();
-            m.extend(j.new.voters.clone());
-            m.remove(&self.node_id);
-            m.into_values().collect()
+        p.log
+            .iter()
+            .find(|e| e.index == p.commit_index)
+            .map(|e| Some(e.term))
+            .context("committed Raft prefix missing from retained log")
+    }
+
+    /// Capture stable and joint voter sets from the same metadata snapshot.
+    async fn barrier_membership(&self) -> (Membership, Option<JointMembership>) {
+        let (stable, joint) = self.store.memberships().await;
+        let membership = if let Some(j) = &joint {
+            let mut voters = j.old.voters.clone();
+            voters.extend(j.new.voters.clone());
+            Membership { voters }
+        } else if let Some(membership) = stable {
+            membership
         } else {
-            members
-                .voters
-                .values()
-                .filter(|x| x.id != self.node_id)
-                .cloned()
-                .collect()
+            let peers = self.peers.read().await.clone();
+            Membership::from_local_and_peers(&self.node_id, String::new(), &peers)
         };
-        let last = p.log.last().map(|e| e.index).unwrap_or(0);
-        let lt = p.log.last().map(|e| e.term).unwrap_or(0);
-        for peer in peers {
-            let req = AppendRequest {
-                term: p.current_term,
-                leader_id: self.node_id.clone(),
-                prev_log_index: last,
-                prev_log_term: lt,
-                entries: vec![],
-                leader_commit: index,
+        (membership, joint)
+    }
+
+    /// Confirm current-term leadership and a majority in every active voter
+    /// set against a *committed* prefix, then ensure the local state applied it.
+    /// A later, unrelated uncommitted proposal must not be required for a read.
+    pub async fn linearizable_barrier(&self, index: u64) -> Result<()> {
+        let (term, initial_commit, term_fenced) = {
+            let p = self.persistent.read().await;
+            if !self.is_leader().await {
+                bail!("not raft leader");
+            }
+            if p.commit_index < index {
+                bail!("requested barrier index is not committed");
+            }
+            if index != 0 && !p.log.iter().any(|entry| entry.index == index) {
+                bail!("requested committed Raft index missing from retained log");
+            }
+            (
+                p.current_term,
+                p.commit_index,
+                Self::committed_term(&p)? == Some(p.current_term),
+            )
+        };
+
+        // A newly elected leader may not know the full committed prefix until
+        // it commits an entry in its own term. Do that lazily for read-only
+        // bootstraps (including S3 list/create), never for an already fenced
+        // term. Recheck while holding the existing proposal serializer so
+        // concurrent reads/user writes do not manufacture multiple no-ops.
+        if !term_fenced {
+            let _guard = self.proposal_lock.lock().await;
+            let needs_noop = {
+                let p = self.persistent.read().await;
+                if p.current_term != term
+                    || p.commit_index < initial_commit
+                    || !self.is_leader().await
+                {
+                    bail!("leadership changed before current-term read fence");
+                }
+                Self::committed_term(&p)? != Some(term)
             };
-            let u = format!(
+            if needs_noop {
+                self.propose_locked(MetadataCommand::Noop).await?;
+            }
+        }
+
+        let target = {
+            let p = self.persistent.read().await;
+            if p.current_term != term || p.commit_index < initial_commit || !self.is_leader().await
+            {
+                bail!("leadership changed before read barrier");
+            }
+            if Self::committed_term(&p)? != Some(term) {
+                bail!("no committed entry in current Raft term");
+            }
+            p.commit_index
+        };
+        // A concurrent proposal can advance the durable commit index before
+        // its state-machine application finishes. Do not serve stale metadata.
+        if self.store.state().await.applied_index < target {
+            self.apply_committed().await?;
+            if self.store.state().await.applied_index < target {
+                bail!("committed Raft prefix is not locally applied");
+            }
+        }
+
+        let (members, joint) = self.barrier_membership().await;
+        if !members.voters.contains_key(&self.node_id) {
+            bail!("local node is not an active metadata voter");
+        }
+        let peers: Vec<_> = members
+            .voters
+            .values()
+            .filter(|peer| peer.id != self.node_id)
+            .cloned()
+            .collect();
+        let this = self;
+        // Each voter proves the exact committed entry, not the leader's
+        // potentially unreplicated last log entry. Parallel fan-out bounds
+        // latency by the slowest peer timeout rather than all peer timeouts.
+        let replies = futures_util::future::join_all(peers.into_iter().map(|peer| async move {
+            let req = AppendRequest {
+                term,
+                leader_id: this.node_id.clone(),
+                prev_log_index: target,
+                prev_log_term: term,
+                entries: vec![],
+                leader_commit: target,
+            };
+            let url = format!(
                 "{}/internal/v1/raft/append",
                 peer.endpoint.trim_end_matches('/')
             );
-            if let Ok(r) = self.post_json(u, "/internal/v1/raft/append", &req).await {
-                if let Ok(ar) = r.json::<AppendResponse>().await {
-                    if ar.term > p.current_term {
-                        self.step_down(ar.term, None).await?;
-                        bail!("higher raft term observed during consistency barrier")
-                    }
-                    if ar.success && ar.match_index >= index {
-                        acked.insert(peer.id);
-                    }
-                }
+            let response = this
+                .post_json(url, "/internal/v1/raft/append", &req)
+                .await
+                .ok()?;
+            let reply = response.json::<AppendResponse>().await.ok()?;
+            Some((peer.id, reply))
+        }))
+        .await;
+        let mut acked = BTreeSet::from([self.node_id.clone()]);
+        let mut higher_term = term;
+        for (peer, reply) in replies.into_iter().flatten() {
+            higher_term = higher_term.max(reply.term);
+            if reply.term == term && reply.success && reply.match_index >= target {
+                acked.insert(peer);
             }
         }
-        let ok = if let Some(j) = joint {
+        if higher_term > term {
+            self.step_down(higher_term, None).await?;
+            bail!("higher raft term observed during consistency barrier");
+        }
+
+        let ok = if let Some(j) = &joint {
             let oq = j.old.voters.keys().filter(|id| acked.contains(*id)).count();
             let nq = j.new.voters.keys().filter(|id| acked.contains(*id)).count();
             oq >= j.old.quorum() && nq >= j.new.quorum()
@@ -1237,15 +1335,23 @@ impl RaftNode {
         };
         if !ok {
             bail!(
-                "linearizable commit barrier unavailable at index {index}; acknowledgements={:?}",
+                "linearizable commit barrier unavailable at index {target}; acknowledgements={:?}",
                 acked
-            )
+            );
         }
-        if self.persistent.read().await.current_term != p.current_term || !self.is_leader().await {
-            bail!("leadership changed during read barrier")
+        if self.barrier_membership().await != (members, joint) {
+            bail!("metadata membership changed during read barrier");
+        }
+        let p = self.persistent.read().await;
+        if p.current_term != term || p.commit_index < target || !self.is_leader().await {
+            bail!("leadership changed during read barrier");
+        }
+        if self.store.state().await.applied_index < target {
+            bail!("committed Raft read fence no longer locally applied");
         }
         Ok(())
     }
+
     async fn send_heartbeat(&self) {
         if !self.is_leader().await {
             return;
@@ -1605,6 +1711,200 @@ impl RaftNode {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_barrier_proves_committed_prefix_not_uncommitted_suffix() {
+        let (state, root) = crate::security_integration_tests::fixture().await;
+        let (peer_state, peer_root) = crate::security_integration_tests::fixture().await;
+        let node = state.meta;
+        let mut peer = peer_state.meta;
+        peer.node_id = "prefix-peer".into();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_url = format!("http://{}", listener.local_addr().unwrap());
+        *node.peers.write().await = vec![RaftPeer {
+            id: peer.node_id.clone(),
+            endpoint: peer_url,
+            site: None,
+            rack: None,
+            pq_public_key_b64: None,
+        }];
+        *peer.peers.write().await = vec![RaftPeer {
+            id: node.node_id.clone(),
+            endpoint: "http://127.0.0.1:1".into(),
+            site: None,
+            rack: None,
+            pq_public_key_b64: None,
+        }];
+        let committed = LogEntry {
+            term: 2,
+            index: 1,
+            command: MetadataCommand::Noop,
+        };
+        let suffix = LogEntry {
+            term: 2,
+            index: 2,
+            command: MetadataCommand::PutBucket {
+                bucket: BucketRecord {
+                    name: "uncommitted".into(),
+                    ..Default::default()
+                },
+            },
+        };
+        {
+            let mut p = node.persistent.write().await;
+            p.current_term = 2;
+            p.commit_index = 1;
+            p.log = vec![committed.clone(), suffix.clone()];
+        }
+        {
+            let mut p = peer.persistent.write().await;
+            p.current_term = 2;
+            p.commit_index = 1;
+            p.log = vec![committed.clone()];
+        }
+        node.store.apply(1, MetadataCommand::Noop).await.unwrap();
+        peer.store.apply(1, MetadataCommand::Noop).await.unwrap();
+        *node.role.write().await = Role::Leader;
+
+        // The real follower append_entries path will only accept a prefix it
+        // has, and therefore rejects any request naming the unrelated index 2.
+        // Two voters means its acknowledgement is essential to the quorum.
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_for_server = mode.clone();
+        let peer_for_server = peer.clone();
+        let app = axum::Router::new().route(
+            "/internal/v1/raft/append",
+            axum::routing::post(move |axum::Json(req): axum::Json<AppendRequest>| {
+                let mode = mode_for_server.clone();
+                let peer = peer_for_server.clone();
+                async move {
+                    let response = match mode.load(std::sync::atomic::Ordering::SeqCst) {
+                        1 => AppendResponse {
+                            term: req.term - 1,
+                            success: true,
+                            match_index: req.prev_log_index,
+                        },
+                        2 => AppendResponse {
+                            term: req.term + 1,
+                            success: true,
+                            match_index: req.prev_log_index,
+                        },
+                        _ => peer.append_entries(req).await.unwrap(),
+                    };
+                    axum::Json(response)
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        assert!(
+            node.linearizable_barrier(1).await.is_ok(),
+            "the uncommitted suffix must not block a committed read"
+        );
+        assert_eq!(node.status().await.commit_index, 1);
+        assert_eq!(peer.status().await.last_log_index, 1);
+        assert!(!node.store.state().await.buckets.contains_key("uncommitted"));
+        assert!(
+            node.linearizable_barrier(2).await.is_err(),
+            "uncommitted requests must still fail"
+        );
+
+        // Missing retained prefix on the only other voter: no quorum proof.
+        {
+            let mut p = peer.persistent.write().await;
+            p.log.clear();
+            p.commit_index = 0;
+        }
+        assert!(node.linearizable_barrier(1).await.is_err());
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            node.linearizable_barrier(1).await.is_err(),
+            "lower-term ACK cannot count as a vote"
+        );
+
+        // Missing local log at a claimed committed index fails closed even if
+        // an upstream responder would otherwise acknowledge it.
+        node.persistent.write().await.log = vec![suffix.clone()];
+        assert!(node.linearizable_barrier(1).await.is_err());
+        node.persistent.write().await.log = vec![committed, suffix];
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        assert!(node.linearizable_barrier(1).await.is_err());
+        assert_eq!(node.status().await.term, 3);
+        assert!(
+            !node.is_leader().await,
+            "higher term must step down the read coordinator"
+        );
+
+        server.abort();
+        let _ = server.await;
+        tokio::fs::remove_dir_all(root).await.unwrap();
+        tokio::fs::remove_dir_all(peer_root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fresh_elected_read_fences_current_term_once_and_coexists_with_writes() {
+        let (state, root) = crate::security_integration_tests::fixture().await;
+        let node = state.meta;
+        let election = tokio::spawn(node.clone().run());
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !node.is_leader().await {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(node.status().await.commit_index, 0);
+        let (first, second) =
+            tokio::join!(node.linearizable_barrier(0), node.linearizable_barrier(0));
+        first.unwrap();
+        second.unwrap();
+        let status = node.status().await;
+        assert_eq!(
+            status.commit_index, 1,
+            "concurrent first reads establish one fence"
+        );
+        assert_eq!(status.last_applied, 1);
+        assert!(
+            node.store.state().await.buckets.is_empty(),
+            "fence must not mutate namespace"
+        );
+        {
+            let p = node.persistent.read().await;
+            assert!(matches!(p.log[0].command, MetadataCommand::Noop));
+            assert_eq!(p.log[0].term, p.current_term);
+        }
+        let (read, write) = tokio::join!(
+            node.linearizable_barrier(1),
+            node.propose(MetadataCommand::PutBucket {
+                bucket: BucketRecord {
+                    name: "concurrent-write".into(),
+                    ..Default::default()
+                }
+            })
+        );
+        read.unwrap();
+        let index = write.unwrap();
+        node.linearizable_barrier(index).await.unwrap();
+        assert!(node
+            .store
+            .state()
+            .await
+            .buckets
+            .contains_key("concurrent-write"));
+        assert_eq!(node.status().await.commit_index, 2);
+        assert_eq!(node.status().await.last_applied, 2);
+
+        election.abort();
+        let _ = election.await;
+        let durable: PersistentRaft =
+            serde_json::from_slice(&tokio::fs::read(root.join("raft/raft.json")).await.unwrap())
+                .unwrap();
+        assert!(matches!(durable.log[0].command, MetadataCommand::Noop));
+        assert_eq!(durable.commit_index, 2);
+        let reopened = MetadataStore::open(root.join("metadata")).await.unwrap();
+        assert_eq!(reopened.state().await.applied_index, 2);
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
 
     #[test]
     fn election_jitter_uses_full_span_and_rotates_on_retry() {
