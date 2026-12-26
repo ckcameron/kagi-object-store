@@ -3911,23 +3911,19 @@ fn valid_console_key(key: &str) -> bool {
         && !matches!(key, "." | ".." | "/")
 }
 
-async fn console_leader_response(st: &V6State, response: Response) -> Response {
+fn console_leader_response(response: Response) -> Response {
     if response.status() != StatusCode::TEMPORARY_REDIRECT {
         return response;
     }
-    let leader = st.meta.status().await.leader;
-    match leader {
-        Some(leader) => (
-            StatusCode::CONFLICT,
-            format!("Open the current Raft leader's console ({leader}) and retry."),
-        )
-            .into_response(),
-        None => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "No Raft leader elected. Check metadata quorum and retry.",
-        )
-            .into_response(),
-    }
+    // A leadership change may race an already-admitted local operation. The
+    // router handles ordinary follower access transparently; never direct the
+    // browser to open a different console or silently replay an ambiguous write.
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(axum::http::header::RETRY_AFTER, "1")],
+        "Raft leadership changed. Retry this operation in the current console.",
+    )
+        .into_response()
 }
 
 async fn ui_object_data_put(
@@ -3952,7 +3948,6 @@ async fn ui_object_data_put(
     // Do not propagate client-supplied privilege, retention override, governance bypass,
     // or identity headers. Inherit the configured bucket WORM policy.
     let mut response = console_leader_response(
-        &st,
         v6_put_as(
             st.clone(),
             key,
@@ -3963,8 +3958,7 @@ async fn ui_object_data_put(
             true,
         )
         .await,
-    )
-    .await;
+    );
     response.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("no-store"),
@@ -3988,10 +3982,8 @@ async fn ui_object_data_get(
     }
     let (identity, _) = console_object_identity(&st.web_console, &account);
     let mut response = console_leader_response(
-        &st,
         v6_get_as(st.clone(), key, identity, Some(CONSOLE_OBJECT_LIMIT as u64)).await,
-    )
-    .await;
+    );
     if response.status().is_success() {
         response.headers_mut().insert(
             axum::http::header::CONTENT_TYPE,
@@ -4030,7 +4022,7 @@ async fn ui_object_data_delete(
     let (identity, _) = console_object_identity(&st.web_console, &account);
     // Native DELETE creates a logical marker, not a version purge; WORM-protected
     // historical versions, legal holds and their physical data remain intact.
-    console_leader_response(&st, v6_delete_as(st.clone(), key, identity, true).await).await
+    console_leader_response(v6_delete_as(st.clone(), key, identity, true).await)
 }
 
 #[cfg(test)]
@@ -4333,7 +4325,7 @@ async fn ui_bucket_put(
         return StatusCode::NOT_FOUND.into_response();
     }
     if !st.meta.is_leader().await {
-        return console_leader_response(&st, StatusCode::TEMPORARY_REDIRECT.into_response()).await;
+        return console_leader_response(StatusCode::TEMPORARY_REDIRECT.into_response());
     }
     bucket.name = bucket.name.trim_matches('/').to_string();
     if bucket.name.is_empty() || bucket.name.contains('/') {
