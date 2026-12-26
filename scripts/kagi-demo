@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import shlex
 import signal
@@ -26,6 +27,8 @@ NODES = tuple(f"node{i}" for i in range(1, 7))
 DISKS = tuple(f"disk{i}" for i in range(1, 7))
 DEMO_DISK_BYTES = 4 * 1024**2
 MARKER = ".kagi-demo.json"
+S3_BUCKET = "kagi-demo"
+S3_PORT = 7401
 PREFIX = "kagi-demo-"
 LABEL = "io.kagi.demo.project"
 
@@ -122,7 +125,7 @@ def planned_hosts(plan):
     return result
 
 
-def make_config(node, project, join, join_hash, metadata, hosts=None, plan=None):
+def make_config(node, project, join, join_hash, metadata, hosts=None, plan=None, s3_credentials=None):
     hosts = hosts or default_hosts()
     local = hosts[node]["id"]
     cluster = {
@@ -142,7 +145,7 @@ def make_config(node, project, join, join_hash, metadata, hosts=None, plan=None)
             cluster.pop(field)
         if plan["protection"]["type"] != "replication":
             cluster["erasure"] = {"backend": "cpu"}
-    return {
+    config = {
         "join_key_b64": join,
         "cluster": cluster,
         "local_host": local, "data_root": "/demo/data", "listen": "0.0.0.0:7400",
@@ -150,7 +153,7 @@ def make_config(node, project, join, join_hash, metadata, hosts=None, plan=None)
             "node_id": local,
             "peers": [{k: h[k] for k in ("id", "endpoint", "site", "rack")}
                       for n, h in hosts.items() if n != node],
-            "election_min_ms": 1500, "election_max_ms": 3000, "heartbeat_ms": 400,
+            "election_min_ms": 3000, "election_max_ms": 9000, "heartbeat_ms": 200,
         },
         "tls": {"ca": "/demo/pki/ca.pem", "cert": "/demo/pki/tls.pem",
                 "key": "/demo/pki/tls.key", "allow_tls12": False},
@@ -162,16 +165,26 @@ def make_config(node, project, join, join_hash, metadata, hosts=None, plan=None)
         "web_console": {"enabled": True, "userdb": "/demo/users.yaml",
                         "log_path": "/demo/data/kagi.log"},
     }
+    if s3_credentials is not None:
+        access, secret = s3_credentials
+        config["s3"] = {
+            "listen": f"0.0.0.0:{S3_PORT}",
+            "max_object_bytes": 1024 * 1024,
+            "credentials": {access: {"secret_key": secret, "uid": 1000, "gids": [1000],
+                                     "buckets": [S3_BUCKET], "read_only": False}},
+        }
+    return config
 
 
-def compose_config(state, project, nodes=NODES):
+def compose_config(state, project, nodes=NODES, s3_enabled=True):
     return {
         "services": {
             n: {
                 "image": project, "pull_policy": "never", "user": f"{os.getuid()}:{os.getgid()}",
                 "command": ["--config", "/demo/node.yaml", "serve"],
                 "volumes": [{"type": "bind", "source": str(state / n), "target": "/demo"}],
-                "ports": [{"target": 7400, "host_ip": "127.0.0.1", "protocol": "tcp"}],
+                "ports": [{"target": port, "host_ip": "127.0.0.1", "protocol": "tcp"}
+                          for port in ([7400, S3_PORT] if s3_enabled else [7400])],
                 "networks": ["demo"], "init": True,
                 "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
                 "mem_limit": "512m", "cpus": 1.0, "pids_limit": 128,
@@ -194,6 +207,8 @@ class Demo:
         self.build_profile = build_profile
         self.engine = engine
         self.console_user = "admin"
+        self.s3_enabled = True
+        self.require_metadata_budget = topology is not None and topology.resolve() == (ROOT / "deploy/demo/topology.json").resolve()
         self.rootless = False
         self.plan = None
         self.hosts = default_hosts()
@@ -217,6 +232,8 @@ class Demo:
         self.engine = engine
         # Markers from earlier releases describe their original viewer account.
         self.console_user = info.get("console_user", "demo")
+        self.s3_enabled = info.get("s3_enabled", False) is True
+        self.require_metadata_budget = info.get("require_metadata_budget", False) is True
         if self.console_user not in ("admin", "demo"):
             raise RuntimeError("Invalid console account in demo ownership marker")
         layout = self.state / "layout.json"
@@ -301,7 +318,9 @@ class Demo:
             command(*self.cli, "run", "--detach", "--pull", "never",
                     "--name", f"{self.project}-{node}", "--label", f"{LABEL}={self.project}",
                     "--network", self.network, "--network-alias", node,
-                    "--publish", "127.0.0.1::7400/tcp", *self.user_args(),
+                    "--publish", "127.0.0.1::7400/tcp",
+                    *(["--publish", f"127.0.0.1::{S3_PORT}/tcp"] if self.s3_enabled else []),
+                    *self.user_args(),
                     *self.bind_args(self.state / node), "--init",
                     *self.security_args(),
                     "--memory", "512m", "--cpus", "1", "--pids-limit", "128",
@@ -313,7 +332,9 @@ class Demo:
         self.state.mkdir(mode=0o700, parents=False, exist_ok=False)
         self.project = PREFIX + uuid.uuid4().hex[:16]
         write_json(self.state / MARKER, {"version": 1, "project": self.project, "engine": self.engine,
-                                         "console_user": self.console_user})
+                                         "console_user": self.console_user,
+                                         "s3_enabled": self.s3_enabled,
+                                         "require_metadata_budget": self.require_metadata_budget})
         print("Building Kagi from the current checkout (first build may take several minutes).", flush=True)
         command(*self.cli, "build", *(["--layers"] if self.engine == "podman" else []), "-f", str(ROOT / "deploy/demo/Dockerfile"),
                 "--build-arg", f"KAGI_BUILD_PROFILE={self.build_profile}",
@@ -339,17 +360,18 @@ class Demo:
             write_json(self.state / "layout.json", self.plan)
             print(f"Validated planner policy {self.policy!r}; {len(self.hosts)} hosts.", flush=True)
         if self.engine == "docker":
-            write_json(self.state / "compose.json", compose_config(self.state, self.project, self.hosts))
+            write_json(self.state / "compose.json", compose_config(self.state, self.project, self.hosts, self.s3_enabled))
         self.init_container("/bin/sh", "/usr/local/bin/kagi-demo-bootstrap", *self.hosts)
         join = read_text(self.state / "join.b64")
         join_hash = read_text(self.state / "join.hash")
         metadata = read_text(self.state / "metadata.b64")
+        s3_credentials = self.create_s3_credentials() if self.s3_enabled else None
         for node, host in self.hosts.items():
             directory = self.state / node
             for disk in host["disks"]:
                 (directory / "data" / "disks" / disk["id"]).mkdir(parents=True, mode=0o700)
             write_json(directory / "node.yaml", make_config(node, self.project, join, join_hash, metadata,
-                                                           self.hosts, self.plan))
+                                                           self.hosts, self.plan, s3_credentials))
             self.create_console_admin(directory)
         for file in ("join.b64", "join.hash", "metadata.b64"):
             (self.state / file).unlink()
@@ -359,20 +381,25 @@ class Demo:
         print(f"Raft ready: {len(self.hosts)} voters, leader {leader}.", flush=True)
         return leader, endpoints
 
-    def endpoints(self):
+    def endpoints(self, port=7400, allow_missing=False):
         result = {}
         for node, host in self.hosts.items():
-            if self.engine == "podman":
-                address = output(*self.cli, "port", f"{self.project}-{node}", "7400/tcp")
-            else:
-                address = self.compose("port", node, "7400", capture=True).stdout.strip()
-            if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
-                raise RuntimeError(f"Unexpected published address for {node}: {address!r}")
-            result[host["id"]] = "https://" + address
+            try:
+                if self.engine == "podman":
+                    address = output(*self.cli, "port", f"{self.project}-{node}", f"{port}/tcp")
+                else:
+                    address = self.compose("port", node, str(port), capture=True).stdout.strip()
+                if not re.fullmatch(r"127\.0\.0\.1:[0-9]+", address):
+                    raise RuntimeError(f"Unexpected published address for {node}")
+                result[host["id"]] = "https://" + address
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                if not allow_missing:
+                    raise RuntimeError(f"Cannot resolve loopback port {port} for {host['id']} ({node})") from error
+                print(f"Unavailable port {port} for {host['id']} ({node}).", file=sys.stderr)
         return result
 
     def request(self, endpoint, path, method="GET", data=None, *, auth=None,
-                content_type="application/octet-stream"):
+                content_type="application/octet-stream", timeout=30):
         # This is a private, disposable cluster. Verify its CA; never use curl -k.
         context = ssl.create_default_context(cafile=str(self.state / "ca.pem"))
         context.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -390,29 +417,140 @@ class Demo:
             headers["Authorization"] = "Basic " + base64.b64encode(
                 f"{auth[0]}:{auth[1]}".encode("utf-8")).decode("ascii")
         req = urllib.request.Request(endpoint + path, method=method, data=data, headers=headers)
-        with opener.open(req, timeout=8) as response:
+        with opener.open(req, timeout=timeout) as response:
             return response.read()
 
-    def ready(self):
-        endpoints = self.endpoints()
+    @staticmethod
+    def check_curl():
+        if not shutil.which("curl"):
+            raise RuntimeError("curl with --aws-sigv4 support is required for the S3 demo.")
+        result = command("curl", "--help", "all", capture=True)
+        if "--aws-sigv4" not in result.stdout:
+            raise RuntimeError("curl 7.75 or newer (AWS SigV4 support) is required.")
+
+    def create_s3_credentials(self):
+        # Separate client-only credentials: never disclose cluster admission or PQ keys.
+        access = "KAGI" + secrets.token_hex(8).upper()
+        secret = secrets.token_hex(20)
+        ca = str(self.state / "ca.pem").replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+        config = (
+            'user = "' + access + ':' + secret + '"\n'
+            'aws-sigv4 = "aws:amz:us-east-1:s3"\n'
+            'cacert = "' + ca + '"\n'
+            'tlsv1.3\n'
+            'noproxy = "*"\n'
+            'proto = "=https"\n'
+        )
+        credentials_path = self.state / "s3-client.curl"
+        with open(credentials_path, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+            f.write(config)
+        return access, secret
+
+    def s3_request(self, endpoint, path, method="GET", data=b""):
+        if not re.fullmatch(r"https://127\.0\.0\.1:[0-9]+", endpoint):
+            raise RuntimeError("Refusing to send S3 credentials to a non-loopback endpoint")
+        cmd = ["curl", "--disable", "--config", str(self.state / "s3-client.curl"),
+               "--silent", "--show-error", "--max-time", "40", "--request", method,
+               "--data-binary", "@-", "--write-out", "\n%{http_code}", endpoint + path]
+        result = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+        if result.returncode:
+            raise RuntimeError(f"S3 client transport failed (curl exit {result.returncode}); check TLS and the listener")
+        body, code = result.stdout.rsplit(b"\n", 1)
+        return int(code), body
+
+    def s3_smoke(self, leader):
+        if not self.s3_enabled:
+            return
+        self.check_curl()
+        endpoint = self.endpoints(S3_PORT, allow_missing=True).get(leader)
+        if endpoint is None:
+            raise RuntimeError("The Raft leader has no published S3 port")
+        # The S3 listener must reject unsigned access, unlike the trusted native ACL interface.
+        try:
+            self.request(endpoint, "/", timeout=10)
+        except urllib.error.HTTPError as error:
+            if error.code != 403:
+                raise
+        else:
+            raise RuntimeError("Unsigned S3 request was unexpectedly accepted")
+        bucket = "/" + S3_BUCKET
+        code, _ = self.s3_request(endpoint, bucket, "PUT")
+        if code not in (200, 409):
+            raise RuntimeError(f"Authenticated S3 bucket setup failed: HTTP {code}")
+        path = bucket + "/smoke-" + uuid.uuid4().hex
+        payload = b"Kagi authenticated S3 demo\n"
+        code, _ = self.s3_request(endpoint, path, "PUT", payload)
+        if code != 200:
+            raise RuntimeError(f"Authenticated S3 PUT failed: HTTP {code}")
+        code, retrieved = self.s3_request(endpoint, path)
+        if code != 200 or retrieved != payload:
+            raise RuntimeError(f"Authenticated S3 GET failed or differed: HTTP {code}")
+        code, _ = self.s3_request(endpoint, path, "DELETE")
+        if code != 204 or self.s3_request(endpoint, path)[0] != 404:
+            raise RuntimeError(f"Authenticated S3 DELETE/404 failed: HTTP {code}")
+        print("PASS: SigV4-authenticated S3 bucket and object PUT/GET/DELETE; unsigned request rejected.", flush=True)
+
+    def ready(self, require_all=True):
+        endpoints = self.endpoints(allow_missing=not require_all)
+        expected = {h["id"] for h in self.hosts.values()}
         deadline = time.monotonic() + self.timeout
-        last = None
+        last = {}
+        stable = None
         while time.monotonic() < deadline:
-            try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=len(endpoints)) as pool:
-                    statuses = list(pool.map(
-                        lambda url: json.loads(self.request(url, "/v1/raft/status")), endpoints.values()))
-                leaders = [s["node_id"] for s in statuses if s["role"] == "leader"]
-                if (len(leaders) == 1
-                        and {s["node_id"] for s in statuses} == set(endpoints)
-                        and all(s["leader"] == leaders[0] and s["quorum"] == len(endpoints) // 2 + 1
-                                and set(s["voters"]) == set(endpoints) for s in statuses)):
-                    return leaders[0], endpoints
-                last = [(s.get("node_id"), s.get("role"), s.get("leader")) for s in statuses]
-            except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
-                last = str(error)
+            def probe(item):
+                node, url = item
+                try:
+                    status = json.loads(self.request(url, "/v1/raft/status", timeout=8))
+                    if status["node_id"] != node:
+                        raise RuntimeError("endpoint returned a different node identity")
+                    return node, status, None
+                except (OSError, ValueError, KeyError, RuntimeError) as error:
+                    return node, None, str(error)
+            last = {node: "no published native port" for node in expected - set(endpoints)}
+            statuses = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(endpoints))) as pool:
+                for node, status, error in pool.map(probe, endpoints.items()):
+                    if error is not None:
+                        last[node] = error
+                    else:
+                        statuses[node] = status
+                        last[node] = {key: status.get(key) for key in
+                                      ("role", "leader", "term", "quorum", "commit_index", "voters", "joint")}
+            leaders = [node for node, s in statuses.items() if s.get("role") == "leader"]
+            if len(leaders) == 1:
+                leader = leaders[0]
+                status = statuses[leader]
+                voters = set(status.get("voters", []))
+                quorum = len(voters) // 2 + 1
+                term = status.get("term")
+                agreeing = {
+                    node for node, peer in statuses.items()
+                    if node in voters and peer.get("leader") == leader and peer.get("term") == term
+                    and peer.get("quorum") == quorum and set(peer.get("voters", [])) == voters
+                    and peer.get("joint") is False
+                }
+                converged = (leader in agreeing and isinstance(term, int) and
+                             status.get("quorum") == quorum and len(agreeing) >= quorum and
+                             (not require_all or voters == expected == agreeing))
+                if converged:
+                    snapshot = (leader, term, frozenset(voters))
+                    if stable == snapshot:
+                        protection = status.get("protection", {})
+                        valid = protection.get("metadata_budget_validated")
+                        if require_all and self.require_metadata_budget and valid is not True:
+                            raise RuntimeError("Bundled plan has live Raft agreement but its modeled metadata failure budget is not satisfied")
+                        if valid is False:
+                            print("WARNING: live voters agree, but the supplied plan's modeled metadata failure budget is not satisfied.", file=sys.stderr)
+                        if not require_all:
+                            print(f"Observed Raft agreement: {len(agreeing)}/{len(voters)} voters, quorum {quorum}, term {term}. "
+                                  "Run smoke to verify a committed object operation.", flush=True)
+                        return leader, endpoints
+                    stable = snapshot
+                    time.sleep(1)
+                    continue
+            stable = None
             time.sleep(1)
-        raise RuntimeError(f"Timed out waiting for Raft convergence: {last}")
+        raise RuntimeError(f"Timed out waiting for stable Raft agreement; expected voters {sorted(expected)}; last status: {last}")
 
     def check_console_admin(self, endpoints):
         if self.console_user != "admin":
@@ -459,10 +597,15 @@ class Demo:
     def smoke(self, retain=False):
         leader, endpoints = self.ready()
         self.check_console_admin(endpoints)
+        self.s3_smoke(leader)
         key = ("welcome-demo-" if retain else "demo-") + uuid.uuid4().hex
         payload = b"Kagi disposable demonstration\n" * 256
         path = "/v1/object/" + key
+        before = json.loads(self.request(endpoints[leader], "/v1/raft/status"))["commit_index"]
         manifest = json.loads(self.request(endpoints[leader], path, "PUT", payload))
+        after = json.loads(self.request(endpoints[leader], "/v1/raft/status"))
+        if after["commit_index"] <= before or after["last_applied"] <= before:
+            raise RuntimeError("Native PUT did not advance the committed and applied metadata index")
         protection = self.plan["protection"] if self.plan else {"type": "reed_solomon", "k": 4, "m": 2}
         expected = (1, 0) if protection["type"] == "replication" else (protection["k"], protection["m"])
         if (manifest.get("data_shards"), manifest.get("parity_shards")) != expected:
@@ -492,10 +635,56 @@ class Demo:
                     raise
             else:
                 raise RuntimeError("Deleted object is still readable")
+        if retain:
+            write_json(self.state / "welcome-object.json", {"key": key})
         print(f"PASS: {len(endpoints)}-node Raft; {protection['type']} {expected}, "
               f"{chunk_count} fragments; PUT/GET byte comparison and "
               f"{'retained example object' if retain else 'DELETE/404'} ({len(payload)} bytes).",
               flush=True)
+        return leader, endpoints
+
+    def degraded_smoke(self):
+        """Prove live quorum without requiring unavailable fragment destinations."""
+        leader, endpoints = self.ready(require_all=False)
+        native = endpoints[leader]
+        self.check_console_admin({leader: native})
+        welcome = self.state / "welcome-object.json"
+        if welcome.is_file():
+            key = json.loads(read_text(welcome))["key"]
+            if not isinstance(key, str) or not re.fullmatch(r"welcome-demo-[0-9a-f]{32}", key):
+                raise RuntimeError("Invalid retained demo object key")
+            if self.request(native, "/v1/object/" + key) != b"Kagi disposable demonstration\n" * 256:
+                raise RuntimeError("Degraded read did not recover the retained example object")
+            print("PASS: retained object bytes recovered with the available voters/fragments.", flush=True)
+        else:
+            print("No retained sample object from up; checking metadata commit and read instead.", flush=True)
+        before = json.loads(self.request(native, "/v1/raft/status"))["commit_index"]
+        # A delete marker for a fresh, never-written key is a genuine committed
+        # namespace mutation. Unlike PUT, it does not require every planned
+        # storage destination to be online. Do not weaken the placement policy.
+        key = "degraded-probe-" + uuid.uuid4().hex
+        if self.s3_enabled:
+            endpoint = self.endpoints(S3_PORT, allow_missing=True).get(leader)
+            if endpoint is None:
+                raise RuntimeError("The Raft leader has no published S3 port")
+            path = "/" + S3_BUCKET + "/" + key
+            code, _ = self.s3_request(endpoint, path, "DELETE")
+            if code != 204 or self.s3_request(endpoint, path)[0] != 404:
+                raise RuntimeError(f"Degraded signed S3 metadata DELETE/404 failed: HTTP {code}")
+        else:
+            path = "/v1/object/" + key
+            self.request(native, path, "DELETE")
+            try:
+                self.request(native, path)
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+            else:
+                raise RuntimeError("Deleted probe was unexpectedly readable")
+        after = json.loads(self.request(native, "/v1/raft/status"))
+        if after["commit_index"] <= before or after["last_applied"] <= before:
+            raise RuntimeError("Degraded metadata DELETE did not advance committed and applied indices")
+        print(f"PASS: degraded metadata quorum commit advanced from {before} to {after['commit_index']}.", flush=True)
         return leader, endpoints
 
     def details(self, leader, endpoints):
@@ -507,6 +696,26 @@ class Demo:
             print(f"Planner report: {self.state / 'planner.yaml'}; selected plan: {self.state / 'layout.json'}")
         for n, endpoint in endpoints.items():
             print(f"  {n}: {endpoint}")
+        native = shlex.quote(endpoints[leader])
+        ca = shlex.quote(str(self.state / "ca.pem"))
+        print("Native CLI (trusted loopback ACL identity, not network authentication):")
+        print('  FILE=$(mktemp)')
+        print('  printf \'Hello Kagi\\\\n\' > "$FILE"')
+        print(f"  curl --disable --noproxy '*' --cacert {ca} -H 'x-kagi-unix-uid: 1000' -H 'x-kagi-unix-gids: 1000' -T \"$FILE\" {native}/v1/object/cli-example")
+        print(f"  curl --disable --noproxy '*' --cacert {ca} -H 'x-kagi-unix-uid: 1000' -H 'x-kagi-unix-gids: 1000' {native}/v1/object/cli-example")
+        print(f"  curl --disable --noproxy '*' --cacert {ca} -H 'x-kagi-unix-uid: 1000' -H 'x-kagi-unix-gids: 1000' -X DELETE {native}/v1/object/cli-example")
+        if self.s3_enabled:
+            s3_endpoint = self.endpoints(S3_PORT, allow_missing=True).get(leader)
+            credentials_path = shlex.quote(str(self.state / "s3-client.curl"))
+            if s3_endpoint:
+                target = shlex.quote(s3_endpoint + "/" + S3_BUCKET + "/cli-example")
+                print(f"Authenticated S3 endpoint: {s3_endpoint} (bucket: {S3_BUCKET})")
+                print(f"  S3 access/secret keys and TLS settings (private file): {self.state / 's3-client.curl'}")
+                print(f"  To inspect locally only: cat {credentials_path}")
+                print(f"  curl --disable --config {credentials_path} -T \"$FILE\" {target}")
+                print(f"  curl --disable --config {credentials_path} {target}")
+                print(f"  curl --disable --config {credentials_path} -X DELETE {target}")
+        print('  rm -- "$FILE"')
         print(f"Teardown: python3 scripts/kagi-demo --state-dir {shlex.quote(str(self.state))} down")
 
     def logs(self):
@@ -532,7 +741,7 @@ class Demo:
             compose_path = self.state / "compose.json"
             if compose_path.is_symlink():
                 raise RuntimeError("Refusing a symlinked Compose configuration")
-            write_json(compose_path, compose_config(self.state, self.project, self.hosts))
+            write_json(compose_path, compose_config(self.state, self.project, self.hosts, self.s3_enabled))
             self.compose("down", "--volumes", "--remove-orphans", "--timeout", "10")
         else:
             networks = output(*self.cli, "network", "ls", "--filter",
@@ -559,10 +768,14 @@ def main():
                         help="Select a local engine; auto detects Docker or native Podman")
     parser.add_argument("--build-profile", choices=("full", "portable"), default="full",
                         help="Full optimized release (default), or small CPU-only demo")
+    parser.add_argument("--allow-degraded", action="store_true",
+                        help="For smoke only: verify committed metadata and recover retained bytes with a surviving Raft quorum")
     parser.add_argument("--policy", default="default", help="Selected policy in --plan")
-    parser.add_argument("--timeout", type=int, default=180, help="Raft readiness timeout in seconds")
+    parser.add_argument("--timeout", type=int, default=240, help="Raft readiness timeout in seconds")
     parser.add_argument("action", choices=("run", "up", "smoke", "status", "down"), nargs="?", default="run")
     args = parser.parse_args()
+    if args.allow_degraded and args.action != "smoke":
+        parser.error("--allow-degraded is only valid for smoke")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     if (args.plan or args.topology or args.unplanned) and args.action not in ("run", "up"):
@@ -592,11 +805,16 @@ def main():
                 raise RuntimeError(f"Demo state already exists: {state}. Use status or down first.")
             demo.engine = choose_engine(args.engine)
         demo.check_engine()
+        if args.action in ('up', 'run'):
+            demo.check_curl()
         if args.action == "down":
             demo.down()
         elif args.action in ("status", "smoke"):
             demo.load()
-            result = demo.smoke() if args.action == "smoke" else demo.ready()
+            if args.action == "smoke":
+                result = demo.degraded_smoke() if args.allow_degraded else demo.smoke()
+            else:
+                result = demo.ready(require_all=False)
             demo.details(*result)
         else:
             if state.exists():

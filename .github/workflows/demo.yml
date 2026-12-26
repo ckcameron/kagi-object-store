@@ -42,7 +42,19 @@ jobs:
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" --build-profile portable --topology deploy/demo/topology.json up
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" status
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" smoke
-          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-demo-planned" down
+          # Stop the actual leader plus one follower; do not change membership.
+          state="$RUNNER_TEMP/kagi-demo-planned"
+          leader=$(python3 scripts/kagi-demo --state-dir "$state" status | sed -n 's/^Leader: demo-host-\([1-7]\);.*/node\1/p')
+          test -n "$leader"
+          second=node1
+          if [ "$leader" = node1 ]; then second=node2; fi
+          project=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["project"])' "$state/.kagi-demo.json")
+          docker compose -p "$project" -f "$state/compose.json" stop -t 1 "$leader" "$second"
+          python3 scripts/kagi-demo --state-dir "$state" --allow-degraded smoke
+          docker compose -p "$project" -f "$state/compose.json" start "$leader" "$second"
+          # Restored voters must converge before the full placement smoke succeeds.
+          python3 scripts/kagi-demo --state-dir "$state" smoke
+          python3 scripts/kagi-demo --state-dir "$state" down
           test ! -e "$RUNNER_TEMP/kagi-demo-planned"
       - name: Always clean up this job's demos
         if: always()
@@ -74,7 +86,17 @@ jobs:
           # Subsequent commands recover the engine from the ownership marker.
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-podman-demo" status
           python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-podman-demo" smoke
-          python3 scripts/kagi-demo --state-dir "$RUNNER_TEMP/kagi-podman-demo" down
+          state="$RUNNER_TEMP/kagi-podman-demo"
+          leader=$(python3 scripts/kagi-demo --state-dir "$state" status | sed -n 's/^Leader: demo-host-\([1-7]\);.*/node\1/p')
+          test -n "$leader"
+          second=node1
+          if [ "$leader" = node1 ]; then second=node2; fi
+          project=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["project"])' "$state/.kagi-demo.json")
+          podman --remote=false stop --time 1 "$project-$leader" "$project-$second"
+          python3 scripts/kagi-demo --state-dir "$state" --allow-degraded smoke
+          podman --remote=false start "$project-$leader" "$project-$second"
+          python3 scripts/kagi-demo --state-dir "$state" smoke
+          python3 scripts/kagi-demo --state-dir "$state" down
           test ! -e "$RUNNER_TEMP/kagi-podman-demo"
       - name: Always clean up the Podman demo
         if: always()

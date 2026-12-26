@@ -787,6 +787,20 @@ pub struct RaftNode {
     persistence_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// Derive a reproducible per-node, per-term election delay across the full
+/// configured interval. A single hash byte previously collapsed any larger
+/// interval into 256 ms, causing colliding elections on local clusters.
+fn election_timeout_ms(node_id: &str, term: u64, min_ms: u64, max_ms: u64) -> u64 {
+    let span = max_ms.saturating_sub(min_ms).max(1);
+    let digest = blake3::hash(format!("{node_id}:{term}").as_bytes());
+    let jitter = u64::from_le_bytes(
+        digest.as_bytes()[..8]
+            .try_into()
+            .expect("eight digest bytes"),
+    );
+    min_ms.saturating_add(jitter % span)
+}
+
 // Raft election, replication, barriers, and joint consensus
 impl RaftNode {
     pub async fn open(
@@ -898,16 +912,22 @@ impl RaftNode {
         }
     }
     async fn step_down(&self, term: u64, leader: Option<String>) -> Result<()> {
-        {
-            let mut p = self.persistent.write().await;
-            if term > p.current_term {
-                p.current_term = term;
-                p.voted_for = None
-            }
+        let mut p = self.persistent.write().await;
+        // A delayed reply from an older RPC cannot erase the current leader or
+        // refresh its election clock. A None leader is only used by callers
+        // observing a newer term, not to replace a known same-term leader.
+        if term < p.current_term || (term == p.current_term && leader.is_none()) {
+            return Ok(());
         }
+        if term > p.current_term {
+            p.current_term = term;
+            p.voted_for = None;
+        }
+        // Term, role, leader and election clock change in this lock order.
         *self.role.write().await = Role::Follower;
         *self.leader.write().await = leader;
         *self.last_contact_ms.write().await = now_ms();
+        drop(p);
         self.persist().await
     }
     pub async fn request_vote(&self, r: VoteRequest) -> Result<VoteResponse> {
@@ -928,7 +948,8 @@ impl RaftNode {
         if r.term > p.current_term {
             p.current_term = r.term;
             p.voted_for = None;
-            *self.role.write().await = Role::Follower
+            *self.role.write().await = Role::Follower;
+            *self.leader.write().await = None;
         }
         let li = p.log.last().map(|e| e.index).unwrap_or(0);
         let lt = p.log.last().map(|e| e.term).unwrap_or(0);
@@ -959,6 +980,16 @@ impl RaftNode {
         }
         self.step_down(r.term, Some(r.leader_id)).await?;
         let mut p = self.persistent.write().await;
+        // step_down persists before we acquire this log write guard. Another
+        // AppendEntries or RequestVote may have advanced the term in between.
+        // Check while holding the very guard that protects the mutations below.
+        if r.term < p.current_term {
+            return Ok(AppendResponse {
+                term: p.current_term,
+                success: false,
+                match_index: p.log.last().map(|e| e.index).unwrap_or(0),
+            });
+        }
         if r.prev_log_index > 0 {
             match p.log.iter().find(|e| e.index == r.prev_log_index) {
                 Some(e) if e.term == r.prev_log_term => {}
@@ -967,7 +998,7 @@ impl RaftNode {
                         term: p.current_term,
                         success: false,
                         match_index: p.log.last().map(|e| e.index).unwrap_or(0),
-                    })
+                    });
                 }
             }
         }
@@ -1005,6 +1036,11 @@ impl RaftNode {
             self.client
                 .post(url)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
+                // A stalled peer must not defer an election or a commit indefinitely.
+                // Bound each request relative to the configured election minimum.
+                .timeout(std::time::Duration::from_millis(
+                    (self.election_min_ms / 3).clamp(100, 10_000),
+                ))
                 .body(body),
             auth,
         )
@@ -1021,6 +1057,9 @@ impl RaftNode {
         }
         let (entry, prev_i, prev_t) = {
             let mut p = self.persistent.write().await;
+            if !self.is_leader().await {
+                bail!("leadership changed before proposal");
+            }
             let index = p.log.last().map(|e| e.index + 1).unwrap_or(1);
             let e = LogEntry {
                 term: p.current_term,
@@ -1181,55 +1220,64 @@ impl RaftNode {
             return;
         }
         let p = self.persistent.read().await.clone();
-        for peer in self.peers.read().await.clone().iter() {
-            let last = p.log.last().map(|e| e.index).unwrap_or(0);
-            let lt = p.log.last().map(|e| e.term).unwrap_or(0);
-            let req = AppendRequest {
-                term: p.current_term,
-                leader_id: self.node_id.clone(),
-                prev_log_index: last,
-                prev_log_term: lt,
-                entries: vec![],
-                leader_commit: p.commit_index,
-            };
-            let u = format!(
-                "{}/internal/v1/raft/append",
-                peer.endpoint.trim_end_matches('/')
-            );
-            if let Ok(r) = self
-                .post_json(u.clone(), "/internal/v1/raft/append", &req)
-                .await
-            {
-                if let Ok(ar) = r.json::<AppendResponse>().await {
-                    if ar.term > p.current_term {
-                        let _ = self.step_down(ar.term, None).await;
-                        return;
-                    }
-                    if !ar.success {
-                        let from = ar.match_index;
-                        let prev_term = if from == 0 {
-                            0
-                        } else {
-                            p.log
-                                .iter()
-                                .find(|e| e.index == from)
-                                .map(|e| e.term)
-                                .unwrap_or(0)
-                        };
-                        let entries = p.log.iter().filter(|e| e.index > from).cloned().collect();
-                        let catch = AppendRequest {
-                            term: p.current_term,
-                            leader_id: self.node_id.clone(),
-                            prev_log_index: from,
-                            prev_log_term: prev_term,
-                            entries,
-                            leader_commit: p.commit_index,
-                        };
-                        let _ = self
-                            .post_json(u.clone(), "/internal/v1/raft/append", &catch)
-                            .await;
-                    }
+        let peers = self.peers.read().await.clone();
+        let last = p.log.last().map(|e| e.index).unwrap_or(0);
+        let lt = p.log.last().map(|e| e.term).unwrap_or(0);
+        // Parallel fan-out prevents a slow or unreachable peer from withholding
+        // heartbeats from healthy voters for an entire election window.
+        let replies = futures_util::future::join_all(peers.iter().map(|peer| {
+            let p = &p;
+            async move {
+                let req = AppendRequest {
+                    term: p.current_term,
+                    leader_id: self.node_id.clone(),
+                    prev_log_index: last,
+                    prev_log_term: lt,
+                    entries: vec![],
+                    leader_commit: p.commit_index,
+                };
+                let u = format!(
+                    "{}/internal/v1/raft/append",
+                    peer.endpoint.trim_end_matches('/')
+                );
+                let response = self
+                    .post_json(u.clone(), "/internal/v1/raft/append", &req)
+                    .await
+                    .ok()?;
+                let ar = response.json::<AppendResponse>().await.ok()?;
+                if ar.term > p.current_term || ar.success {
+                    return Some(ar.term);
                 }
+                let from = ar.match_index;
+                let prev_term = if from == 0 {
+                    0
+                } else {
+                    p.log
+                        .iter()
+                        .find(|e| e.index == from)
+                        .map(|e| e.term)
+                        .unwrap_or(0)
+                };
+                let entries = p.log.iter().filter(|e| e.index > from).cloned().collect();
+                let catch = AppendRequest {
+                    term: p.current_term,
+                    leader_id: self.node_id.clone(),
+                    prev_log_index: from,
+                    prev_log_term: prev_term,
+                    entries,
+                    leader_commit: p.commit_index,
+                };
+                let response = self
+                    .post_json(u, "/internal/v1/raft/append", &catch)
+                    .await
+                    .ok()?;
+                response.json::<AppendResponse>().await.ok().map(|r| r.term)
+            }
+        }))
+        .await;
+        if let Some(term) = replies.into_iter().flatten().max() {
+            if term > p.current_term {
+                let _ = self.step_down(term, None).await;
             }
         }
     }
@@ -1369,53 +1417,68 @@ impl RaftNode {
     }
     pub async fn run(self) {
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(self.heartbeat_ms)).await;
+            // Followers poll their wider randomized timeout more frequently than
+            // leaders emit heartbeats, so distinct deadlines are not rounded into
+            // one common heartbeat tick.
+            let delay = if self.is_leader().await {
+                self.heartbeat_ms.max(1)
+            } else {
+                self.heartbeat_ms.clamp(1, 50)
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             if self.is_leader().await {
                 self.send_heartbeat().await;
                 continue;
             }
-            let elapsed = now_ms().saturating_sub(*self.last_contact_ms.read().await) as u64;
-            let span = self
-                .election_max_ms
-                .saturating_sub(self.election_min_ms)
-                .max(1);
-            let timeout = self.election_min_ms
-                + (blake3::hash(
-                    format!(
-                        "{}:{}",
-                        self.node_id,
-                        self.persistent.read().await.current_term
-                    )
-                    .as_bytes(),
-                )
-                .as_bytes()[0] as u64
-                    % span);
-            if elapsed < timeout {
+            if !self.membership().await.voters.contains_key(&self.node_id) {
                 continue;
             }
             let (term, li, lt) = {
                 let mut p = self.persistent.write().await;
+                // A heartbeat can arrive just before this write lock is
+                // acquired, so check the current term and clock under it.
+                let elapsed = now_ms().saturating_sub(*self.last_contact_ms.read().await) as u64;
+                let timeout = election_timeout_ms(
+                    &self.node_id,
+                    p.current_term,
+                    self.election_min_ms,
+                    self.election_max_ms,
+                );
+                if elapsed < timeout || self.is_leader().await {
+                    continue;
+                }
                 p.current_term += 1;
                 p.voted_for = Some(self.node_id.clone());
+                *self.role.write().await = Role::Candidate;
+                *self.leader.write().await = None;
+                *self.last_contact_ms.write().await = now_ms();
                 (
                     p.current_term,
                     p.log.last().map(|e| e.index).unwrap_or(0),
                     p.log.last().map(|e| e.term).unwrap_or(0),
                 )
             };
-            let _ = self.persist().await;
-            *self.role.write().await = Role::Candidate;
-            *self.last_contact_ms.write().await = now_ms();
+            if self.persist().await.is_err() {
+                // Do not solicit votes for a term that was not made durable.
+                let p = self.persistent.read().await;
+                let mut role = self.role.write().await;
+                if p.current_term == term && *role == Role::Candidate {
+                    *role = Role::Follower;
+                }
+                continue;
+            }
             let mut votes = std::collections::BTreeSet::new();
             votes.insert(self.node_id.clone());
-            for peer in self.peers.read().await.clone().iter() {
+            let peers = self.peers.read().await.clone();
+            let this = &self;
+            let responses = futures_util::future::join_all(peers.iter().map(|peer| async move {
                 let r = VoteRequest {
                     term,
-                    candidate_id: self.node_id.clone(),
+                    candidate_id: this.node_id.clone(),
                     last_log_index: li,
                     last_log_term: lt,
                 };
-                if let Ok(x) = self
+                let response = this
                     .post_json(
                         format!(
                             "{}/internal/v1/raft/vote",
@@ -1425,15 +1488,21 @@ impl RaftNode {
                         &r,
                     )
                     .await
-                {
-                    if let Ok(v) = x.json::<VoteResponse>().await {
-                        if v.term > term {
+                    .ok()?;
+                response.json::<VoteResponse>().await.ok()
+            }))
+            .await;
+            for (peer, vote) in peers.iter().zip(responses) {
+                if let Some(v) = vote {
+                    if v.term > term {
+                        let current = self.persistent.read().await.current_term;
+                        if v.term > current {
                             let _ = self.step_down(v.term, None).await;
-                            break;
                         }
-                        if v.vote_granted {
-                            votes.insert(peer.id.clone());
-                        }
+                        break;
+                    }
+                    if v.vote_granted {
+                        votes.insert(peer.id.clone());
                     }
                 }
             }
@@ -1442,14 +1511,32 @@ impl RaftNode {
                 let nq = j.new.voters.keys().filter(|id| votes.contains(*id)).count();
                 oq >= j.old.quorum() && nq >= j.new.quorum()
             } else {
-                votes.len() >= self.quorum().await
+                let membership = self.membership().await;
+                membership
+                    .voters
+                    .keys()
+                    .filter(|id| votes.contains(*id))
+                    .count()
+                    >= membership.quorum()
             };
-            if election_ok && self.persistent.read().await.current_term == term {
-                *self.role.write().await = Role::Leader;
-                *self.leader.write().await = Some(self.node_id.clone());
-                self.send_heartbeat().await
-            } else {
-                *self.role.write().await = Role::Follower
+            // Holding the term guard while updating the role prevents a late
+            // election result from becoming leader after a new-term append.
+            let mut became_leader = false;
+            {
+                let p = self.persistent.read().await;
+                let mut role = self.role.write().await;
+                if p.current_term == term && *role == Role::Candidate {
+                    *role = if election_ok {
+                        *self.leader.write().await = Some(self.node_id.clone());
+                        became_leader = true;
+                        Role::Leader
+                    } else {
+                        Role::Follower
+                    };
+                }
+            }
+            if became_leader {
+                self.send_heartbeat().await;
             }
         }
     }
@@ -1458,6 +1545,117 @@ impl RaftNode {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[test]
+    fn election_jitter_uses_full_span_and_rotates_on_retry() {
+        let values: Vec<_> = (1..=128)
+            .map(|term| election_timeout_ms("demo-host-1", term, 3_000, 9_000))
+            .collect();
+        assert!(values.iter().all(|value| (3_000..9_000).contains(value)));
+        assert!(values.iter().any(|value| *value > 8_000));
+        assert!(values.iter().any(|value| *value < 4_000));
+        assert!(values.windows(2).any(|pair| pair[0] != pair[1]));
+        assert_eq!(
+            values[0],
+            election_timeout_ms("demo-host-1", 1, 3_000, 9_000)
+        );
+        assert_eq!(election_timeout_ms("node", 1, 100, 100), 100);
+    }
+
+    #[tokio::test]
+    async fn stale_append_cannot_overwrite_higher_term_or_apply_old_log() {
+        let (state, root) = crate::security_integration_tests::fixture().await;
+        let node = state.meta;
+        node.persistent.write().await.current_term = 1;
+
+        // Hold persistence so the append accepts term 2, then awaits durability
+        // in step_down. Advance to term 3 before that append can touch the log.
+        let persist_guard = node.persistence_lock.lock().await;
+        let append_node = node.clone();
+        let append = tokio::spawn(async move {
+            append_node
+                .append_entries(AppendRequest {
+                    term: 2,
+                    leader_id: "older-leader".into(),
+                    prev_log_index: 0,
+                    prev_log_term: 0,
+                    entries: vec![LogEntry {
+                        term: 2,
+                        index: 1,
+                        command: MetadataCommand::PutBucket {
+                            bucket: BucketRecord {
+                                name: "stale-bucket".into(),
+                                ..Default::default()
+                            },
+                        },
+                    }],
+                    leader_commit: 1,
+                })
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if node.persistent.read().await.current_term == 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("append entered its durability wait");
+
+        let vote_node = node.clone();
+        let candidate_id = node.node_id.clone();
+        let vote = tokio::spawn(async move {
+            vote_node
+                .request_vote(VoteRequest {
+                    term: 3,
+                    candidate_id,
+                    last_log_index: 0,
+                    last_log_term: 0,
+                })
+                .await
+                .unwrap()
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if node.persistent.read().await.current_term == 3 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("new-term vote entered its durability wait");
+        drop(persist_guard);
+        assert!(vote.await.unwrap().vote_granted);
+        let response = append.await.unwrap();
+        assert_eq!(response.term, 3);
+        assert!(!response.success);
+        let current = node.status().await;
+        assert_eq!(current.commit_index, 0);
+        assert_eq!(current.last_log_index, 0);
+        assert!(!node
+            .store
+            .state()
+            .await
+            .buckets
+            .contains_key("stale-bucket"));
+
+        *node.leader.write().await = Some("current-leader".into());
+        let contact = *node.last_contact_ms.read().await;
+        node.step_down(2, Some("older-leader".into()))
+            .await
+            .unwrap();
+        node.step_down(3, None).await.unwrap();
+        assert_eq!(
+            node.status().await.leader.as_deref(),
+            Some("current-leader")
+        );
+        assert_eq!(*node.last_contact_ms.read().await, contact);
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
 
     #[tokio::test]
     async fn repair_refreshes_pinned_versions_without_resurrecting_a_head() {

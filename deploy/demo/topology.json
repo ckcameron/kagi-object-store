@@ -77,6 +77,18 @@
         "cidr": "10.8.13.0/24",
         "site": "site-6",
         "rack": "rack-6"
+      },
+      {
+        "id": "net-7-a",
+        "cidr": "10.8.14.0/24",
+        "site": "site-7",
+        "rack": "rack-7"
+      },
+      {
+        "id": "net-7-b",
+        "cidr": "10.8.15.0/24",
+        "site": "site-7",
+        "rack": "rack-7"
       }
     ],
     "disk_classes": [
@@ -85,7 +97,7 @@
         "media": "directory",
         "annual_failure_probability": 0.01,
         "default_capacity_bytes": 4194304,
-        "default_weight": 1.0
+        "default_weight": 1
       }
     ],
     "hosts": [
@@ -165,6 +177,19 @@
         "addresses": [
           "10.8.12.2",
           "10.8.13.2"
+        ]
+      },
+      {
+        "name": "demo-host-7",
+        "site": "site-7",
+        "rack": "rack-7",
+        "networks": [
+          "net-7-a",
+          "net-7-b"
+        ],
+        "addresses": [
+          "10.8.14.2",
+          "10.8.15.2"
         ]
       }
     ],
@@ -420,6 +445,48 @@
         "class": "demo",
         "capacity_bytes": 4194304,
         "path": ""
+      },
+      {
+        "id": "demo-host-7-disk-1",
+        "host": "demo-host-7",
+        "class": "demo",
+        "capacity_bytes": 4194304,
+        "path": ""
+      },
+      {
+        "id": "demo-host-7-disk-2",
+        "host": "demo-host-7",
+        "class": "demo",
+        "capacity_bytes": 4194304,
+        "path": ""
+      },
+      {
+        "id": "demo-host-7-disk-3",
+        "host": "demo-host-7",
+        "class": "demo",
+        "capacity_bytes": 4194304,
+        "path": ""
+      },
+      {
+        "id": "demo-host-7-disk-4",
+        "host": "demo-host-7",
+        "class": "demo",
+        "capacity_bytes": 4194304,
+        "path": ""
+      },
+      {
+        "id": "demo-host-7-disk-5",
+        "host": "demo-host-7",
+        "class": "demo",
+        "capacity_bytes": 4194304,
+        "path": ""
+      },
+      {
+        "id": "demo-host-7-disk-6",
+        "host": "demo-host-7",
+        "class": "demo",
+        "capacity_bytes": 4194304,
+        "path": ""
       }
     ]
   },
@@ -454,7 +521,7 @@
     "rack_annual_probability": 0.0005,
     "site_annual_probability": 0.0001,
     "network_annual_probability": 0.001,
-    "importance_bias": 8.0,
+    "importance_bias": 8,
     "correlated_events": []
   },
   "repair_model": {
