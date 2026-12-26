@@ -3793,7 +3793,9 @@ async fn ui_telemetry(
                 .cfg
                 .hosts
                 .iter()
-                .filter(|peer| peer.id != st.data.local_host),
+                .filter(|peer| peer.id != st.data.local_host)
+                .cloned()
+                .collect::<Vec<_>>(),
         )
         .map(|peer| async move {
             let path = "/internal/v1/ui/telemetry";
@@ -4285,7 +4287,9 @@ async fn ui_logs(
                     .cfg
                     .hosts
                     .iter()
-                    .filter(|host| host.id != st.data.local_host),
+                    .filter(|host| host.id != st.data.local_host)
+                    .cloned()
+                    .collect::<Vec<_>>(),
             )
             .map(|host| async move {
                 let path = "/internal/v1/ui/logs";
