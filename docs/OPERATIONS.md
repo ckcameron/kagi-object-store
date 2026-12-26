@@ -132,6 +132,22 @@ index, local disk controls, monitoring and internal RPCs continue to refer to
 the receiving node. Cluster console status still shows the local role and known
 leader; authenticated changes are accepted from follower consoles.
 
+The Raft read fence first ensures that the elected term has a committed
+entry (a no-op is lazily proposed if needed). It then verifies the current
+committed prefix rather than an unrelated uncommitted log tail, requires the
+current voting quorum (both majorities during joint consensus), and confirms
+local state application and unchanged leadership/membership. An unavailable
+committed prefix fails closed; Raft log compaction into snapshots is not
+implemented here. The disposable demo may reobserve Raft agreement and retry
+a side-effect-free read on transient 503, but still checks matching object
+bytes through both leader and follower and never replays maintenance jobs.
+
+**Upgrade requirement:** the no-op is a new persisted Raft command variant.
+New binaries can read older metadata/logs, but old binaries cannot interpret
+a new no-op log entry. Stop and upgrade **all** metadata voters to the same
+version before operating a cluster with this feature. Mixed-version rolling
+upgrade/downgrade is not supported by this change.
+
 The forwarding destination is selected from configured host endpoints, not
 client headers or untrusted redirect URLs. Production forwarding verifies TLS
 against the configured cluster CA; loopback HTTP is only available for a

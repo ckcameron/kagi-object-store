@@ -701,10 +701,13 @@ class Demo:
         print("PASS: authenticated console binary PUT/GET/DELETE, native object download, and retained version preservation.",
               flush=True)
 
-    def check_cluster_management(self, endpoint, leader, key, payload):
+    def check_cluster_management(self, endpoint, leader, endpoints, key, payload):
         if self.console_user != "admin":
-            return
+            return leader, endpoints
         auth = (self.console_user, read_text(self.state / "password"))
+        deadline = time.monotonic() + min(self.timeout, 45)
+        leader, endpoints = self.ready(timeout=self.recovery_remaining(deadline))
+        endpoint = self.smoke_follower_endpoint(leader, endpoints, endpoint)
 
         def snapshot():
             return json.loads(self.request(endpoint, "/ui/api/cluster", auth=auth, timeout=20))
@@ -782,10 +785,19 @@ class Demo:
                 time.sleep(1)
             if not completed:
                 raise RuntimeError(f"Timed out waiting for {operation} task {task_id}")
-        if self.request(endpoint, "/v1/object/" + key) != payload:
-            raise RuntimeError("Maintenance changed the stored object's content")
+        # Repair and health proposals may be in flight after observed task
+        # completion. Reobserve the leader and preserve a genuinely distinct
+        # follower read; retry only the read, never the submitted tasks.
+        deadline = time.monotonic() + min(self.timeout, 45)
+        leader, endpoints = self.ready(timeout=self.recovery_remaining(deadline))
+        status, retrieved, leader, endpoints = self.committed_smoke_read(
+            "/v1/object/" + key, leader, endpoints, deadline,
+            via_follower=True, preferred_endpoint=endpoint)
+        if status != 200 or retrieved != payload:
+            raise RuntimeError("Maintenance changed the stored object's content or it was not readable")
         print("PASS: authenticated cluster status, per-node scrub/repair task completion and object readback.",
               flush=True)
+        return leader, endpoints
 
     @staticmethod
     def recovery_remaining(deadline):
@@ -811,10 +823,23 @@ class Demo:
                 error.close()
         return detail
 
-    def committed_smoke_read(self, path, leader, endpoints, deadline):
-        """Retry only a side-effect-free metadata/data GET on transient 503."""
+    @staticmethod
+    def smoke_follower_endpoint(leader, endpoints, preferred_endpoint=None):
+        followers = [url for node, url in endpoints.items() if node != leader]
+        if not followers:
+            raise RuntimeError("No distinct follower endpoint available for smoke read")
+        return preferred_endpoint if preferred_endpoint in followers else followers[0]
+
+    def committed_smoke_read(self, path, leader, endpoints, deadline, *,
+                             via_follower=False, preferred_endpoint=None, require_all=True):
+        """Retry only a side-effect-free metadata/data GET on transient 503.
+
+        A follower read always stays on a distinct follower after a newly
+        observed election; never replace it with a leader-only smoke assertion.
+        """
         for attempt in range(3):
-            endpoint = endpoints[leader]
+            endpoint = (self.smoke_follower_endpoint(leader, endpoints, preferred_endpoint)
+                        if via_follower else endpoints[leader])
             try:
                 body = self.request(endpoint, path, timeout=min(30, self.recovery_remaining(deadline)))
                 return 200, body, leader, endpoints
@@ -830,7 +855,7 @@ class Demo:
                 if attempt == 2:
                     raise RuntimeError(detail) from error
             print(f"{detail}; rechecking Raft before retrying read.", file=sys.stderr, flush=True)
-            leader, endpoints = self.ready(timeout=self.recovery_remaining(deadline))
+            leader, endpoints = self.ready(require_all=require_all, timeout=self.recovery_remaining(deadline))
         raise RuntimeError("Unreachable smoke read retry state")
 
     def finish_smoke_object(self, key, leader, endpoints, retain):
@@ -928,12 +953,19 @@ class Demo:
                 intended = {(r["host"], r["disk"]) for r in locations}
                 if stored != intended:
                     raise RuntimeError("Stored fragments differ from their planned destinations")
-        if self.request(endpoints[leader], path) != payload:
-            raise RuntimeError("Retrieved object differs from the original bytes")
-        if self.request(follower_endpoint, path) != payload:
-            raise RuntimeError("Follower did not route the object read to the leader")
+        read_deadline = time.monotonic() + min(self.timeout, 45)
+        status, retrieved, leader, endpoints = self.committed_smoke_read(
+            path, leader, endpoints, read_deadline)
+        if status != 200 or retrieved != payload:
+            raise RuntimeError("Retrieved object differs from the original bytes or is not readable")
+        status, retrieved, leader, endpoints = self.committed_smoke_read(
+            path, leader, endpoints, read_deadline, via_follower=True,
+            preferred_endpoint=follower_endpoint)
+        if status != 200 or retrieved != payload:
+            raise RuntimeError("Follower did not route the object read to the leader with matching bytes")
+        follower_endpoint = self.smoke_follower_endpoint(leader, endpoints, follower_endpoint)
         self.check_console_objects(follower_endpoint, key, payload)
-        self.check_cluster_management(follower_endpoint, leader, key, payload)
+        leader, endpoints = self.check_cluster_management(follower_endpoint, leader, endpoints, key, payload)
         leader, endpoints = self.finish_smoke_object(key, leader, endpoints, retain)
         if retain:
             write_json(self.state / "welcome-object.json", {"key": key})
@@ -953,8 +985,12 @@ class Demo:
             key = json.loads(read_text(welcome))["key"]
             if not isinstance(key, str) or not re.fullmatch(r"welcome-demo-[0-9a-f]{32}", key):
                 raise RuntimeError("Invalid retained demo object key")
-            if self.request(native, "/v1/object/" + key) != b"Kagi disposable demonstration\n" * 256:
+            deadline = time.monotonic() + min(self.timeout, 45)
+            status, retrieved, leader, endpoints = self.committed_smoke_read(
+                "/v1/object/" + key, leader, endpoints, deadline, require_all=False)
+            if status != 200 or retrieved != b"Kagi disposable demonstration\n" * 256:
                 raise RuntimeError("Degraded read did not recover the retained example object")
+            native = endpoints[leader]
             print("PASS: retained object bytes recovered with the available voters/fragments.", flush=True)
         else:
             print("No retained sample object from up; checking metadata commit and read instead.", flush=True)
