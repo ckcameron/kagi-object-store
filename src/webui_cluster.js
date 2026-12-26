@@ -97,15 +97,11 @@ const KagiClusterConsole = (() => {
       options.headers = {'content-type':'application/json'};
       options.body = JSON.stringify(body);
     }
-    const response = await fetch(path, options);
-    const raw = await response.text();
-    let data = null;
-    if (raw) {try {data = JSON.parse(raw);} catch {data = raw;}}
-    if (!response.ok) {
-      let detail = typeof data === 'string' ? data : JSON.stringify(data);
-      throw new Error('HTTP ' + response.status + (detail ? ': ' + detail : ''));
-    }
-    return data;
+    return KagiConsoleTransport.request(path,options,async response=>{
+      const raw=await response.text();
+      if(!raw)return null;
+      try{return JSON.parse(raw)}catch{return raw}
+    });
   }
   let snapshot = null, loading = false, busy = false, stale = true;
   function disabledReason() {
