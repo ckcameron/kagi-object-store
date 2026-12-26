@@ -227,7 +227,7 @@ pub fn router(state: V6State, config: Config) -> Result<Router> {
                         .await
                     {
                         Ok(request) => request,
-                        Err(response) => return response,
+                        Err(response) => return *response,
                     };
                 let request = request.map(s3s::Body::http_body_unsync);
                 match service.call(request).await {

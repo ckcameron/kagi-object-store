@@ -193,6 +193,12 @@ async fn leader_endpoint(
     Some(base)
 }
 
+// The forwarded variant carries a complete response (including successful
+// upstream replies); box it so the local-request result stays compact.
+fn forwarded(response: Response) -> std::result::Result<Request, Box<Response>> {
+    Err(Box::new(response))
+}
+
 /// Returns the original request on the local leader. Otherwise completes one
 /// transparent hop. No retry after transmission (the leader could have committed
 /// a non-idempotent write before its response was lost).
@@ -200,25 +206,25 @@ pub(crate) async fn route(
     st: &V6State,
     request: Request,
     s3: Option<&s3::Config>,
-) -> std::result::Result<Request, Response> {
+) -> std::result::Result<Request, Box<Response>> {
     let status = st.meta.status().await;
     if matches!(status.role, raftmeta::Role::Leader) {
         return Ok(request);
     }
     if request.headers().contains_key(HOP) {
-        return Err(unavailable_for(
+        return forwarded(unavailable_for(
             s3.is_some(),
             "Raft leadership changed while routing; retry the original endpoint",
         ));
     }
     let Some(base) = leader_endpoint(st, &status, s3).await else {
-        return Err(unavailable_for(
+        return forwarded(unavailable_for(
             s3.is_some(),
             "No routable Raft leader; wait for metadata quorum",
         ));
     };
     let Ok(_admission) = st.routing_admission.clone().try_acquire_owned() else {
-        return Err(unavailable_for(
+        return forwarded(unavailable_for(
             s3.is_some(),
             "Leader forwarding is busy; retry later",
         ));
@@ -244,7 +250,7 @@ pub(crate) async fn route(
         .and_then(|v| v.parse::<u64>().ok())
         .is_some_and(|n| n > limit as u64)
     {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+        return forwarded(StatusCode::PAYLOAD_TOO_LARGE.into_response());
     }
     let mut remaining = limit;
     let body = body.into_data_stream().map(move |chunk| {
@@ -255,7 +261,7 @@ pub(crate) async fn route(
         Ok::<_, std::io::Error>(chunk)
     });
     let Some(url) = target_url(&base, &parts.uri) else {
-        return Err((
+        return forwarded((
             StatusCode::BAD_REQUEST,
             "Request URI cannot be forwarded unchanged",
         )
@@ -265,7 +271,7 @@ pub(crate) async fn route(
     // advertised HTTP trailers, rather than silently changing a signed request.
     // S3 aws-chunked content-encoding trailers are part of the body and preserved.
     if parts.headers.contains_key(header::TRAILER) {
-        return Err((
+        return forwarded((
             StatusCode::NOT_IMPLEMENTED,
             "HTTP request trailers are not supported by leader forwarding",
         )
@@ -281,7 +287,7 @@ pub(crate) async fn route(
         }
     }
     if s3.is_some() && !headers.contains_key(header::HOST) {
-        return Err((
+        return forwarded((
             StatusCode::BAD_REQUEST,
             "S3 forwarding requires the signed Host",
         )
@@ -298,13 +304,13 @@ pub(crate) async fn route(
         .send()
         .await;
     let Ok(response) = response else {
-        return Err(unavailable_for(
+        return forwarded(unavailable_for(
             s3.is_some(),
             "Raft leader connection failed; operation outcome may be unknown",
         ));
     };
     if response.status() == StatusCode::TEMPORARY_REDIRECT {
-        return Err(unavailable_for(
+        return forwarded(unavailable_for(
             s3.is_some(),
             "Raft leadership changed; retry the original endpoint",
         ));
@@ -319,7 +325,7 @@ pub(crate) async fn route(
     let mut result = Response::new(Body::from_stream(output));
     *result.status_mut() = status;
     *result.headers_mut() = headers;
-    Err(result)
+    forwarded(result)
 }
 
 pub(crate) async fn middleware(
@@ -366,7 +372,7 @@ pub(crate) async fn middleware(
                 response
             }
         }
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -464,7 +470,7 @@ mod tests {
         let response = route(&st, request, None).await.unwrap_err();
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(
-            &axum::body::to_bytes(response.into_body(), 1024)
+            &axum::body::to_bytes((*response).into_body(), 1024)
                 .await
                 .unwrap()[..],
             b"committed"
