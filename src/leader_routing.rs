@@ -261,21 +261,25 @@ pub(crate) async fn route(
         Ok::<_, std::io::Error>(chunk)
     });
     let Some(url) = target_url(&base, &parts.uri) else {
-        return forwarded((
-            StatusCode::BAD_REQUEST,
-            "Request URI cannot be forwarded unchanged",
-        )
-            .into_response());
+        return forwarded(
+            (
+                StatusCode::BAD_REQUEST,
+                "Request URI cannot be forwarded unchanged",
+            )
+                .into_response(),
+        );
     };
     // An HTTP trailer cannot be represented by reqwest's data stream. Reject
     // advertised HTTP trailers, rather than silently changing a signed request.
     // S3 aws-chunked content-encoding trailers are part of the body and preserved.
     if parts.headers.contains_key(header::TRAILER) {
-        return forwarded((
-            StatusCode::NOT_IMPLEMENTED,
-            "HTTP request trailers are not supported by leader forwarding",
-        )
-            .into_response());
+        return forwarded(
+            (
+                StatusCode::NOT_IMPLEMENTED,
+                "HTTP request trailers are not supported by leader forwarding",
+            )
+                .into_response(),
+        );
     }
     let mut headers = parts.headers;
     // SigV4 signs Host. Preserve it; the target URL controls the TLS destination.
@@ -287,11 +291,13 @@ pub(crate) async fn route(
         }
     }
     if s3.is_some() && !headers.contains_key(header::HOST) {
-        return forwarded((
-            StatusCode::BAD_REQUEST,
-            "S3 forwarding requires the signed Host",
-        )
-            .into_response());
+        return forwarded(
+            (
+                StatusCode::BAD_REQUEST,
+                "S3 forwarding requires the signed Host",
+            )
+                .into_response(),
+        );
     }
     strip_hop_headers(&mut headers);
     headers.insert(HOP, header::HeaderValue::from_static("1"));
@@ -505,6 +511,159 @@ mod tests {
         server.abort();
         drop(st);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn follower_console_object_put_get_delete_use_same_origin_and_real_leader_auth() {
+        let (mut leader, leader_root) = crate::security_integration_tests::fixture().await;
+        let mut cluster = (*leader.data.cfg).clone();
+        cluster.replication = 1;
+        cluster.write_quorum = 1;
+        cluster.chunk_replicas = 1;
+        cluster.erasure = None;
+        cluster.hosts.truncate(1);
+        cluster.hosts[0].id = leader.data.local_host.clone();
+        cluster.hosts[0].disks.truncate(1);
+        leader.data.cfg = Arc::new(cluster);
+        webui::upsert_user(
+            &leader.web_console.userdb,
+            "admin",
+            "test-admin-password",
+            ConsoleRole::Admin,
+        )
+        .unwrap();
+        let election = tokio::spawn(leader.meta.clone().run());
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !leader.meta.is_leader().await {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let app = |st: V6State| {
+            Router::new()
+                .route(
+                    "/ui/api/object-data/*key",
+                    get(ui_object_data_get)
+                        .put(ui_object_data_put)
+                        .delete(ui_object_data_delete),
+                )
+                .with_state(st.clone())
+                .layer(axum::middleware::from_fn_with_state(st.clone(), middleware))
+                .layer(axum::middleware::from_fn_with_state(
+                    st,
+                    runtime_security::gate,
+                ))
+        };
+        let leader_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let leader_url = format!("http://{}", leader_listener.local_addr().unwrap());
+        let leader_router = app(leader.clone());
+        let leader_server =
+            tokio::spawn(async move { axum::serve(leader_listener, leader_router).await.unwrap() });
+
+        let (mut follower, follower_root) = crate::security_integration_tests::fixture().await;
+        configure_follower(&mut follower, &leader_url).await;
+        webui::upsert_user(
+            &follower.web_console.userdb,
+            "admin",
+            "test-admin-password",
+            ConsoleRole::Admin,
+        )
+        .unwrap();
+        webui::upsert_user(
+            &follower.web_console.userdb,
+            "follower-only",
+            "test-admin-password",
+            ConsoleRole::Admin,
+        )
+        .unwrap();
+        let follower_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let follower_url = format!("http://{}", follower_listener.local_addr().unwrap());
+        let follower_router = app(follower.clone());
+        let follower_server = tokio::spawn(async move {
+            axum::serve(follower_listener, follower_router)
+                .await
+                .unwrap()
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let url = format!("{follower_url}/ui/api/object-data/forwarded%2Bui");
+        let data = Bytes::from_static(b"\0binary payload\xff");
+        assert_eq!(
+            client.get(&url).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client
+                .get(&url)
+                .basic_auth("follower-only", Some("test-admin-password"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let put = client
+            .put(&url)
+            .basic_auth("admin", Some("test-admin-password"))
+            .body(data.clone())
+            .send()
+            .await
+            .unwrap();
+        assert!(put.status().is_success(), "{}", put.text().await.unwrap());
+        assert!(put.headers().get(header::LOCATION).is_none());
+        let download = client
+            .get(&url)
+            .basic_auth("admin", Some("test-admin-password"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(
+            download.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            download.headers()[header::CONTENT_DISPOSITION],
+            "attachment"
+        );
+        assert!(download.headers().get(header::LOCATION).is_none());
+        assert_eq!(download.bytes().await.unwrap(), data);
+        let deleted = client
+            .delete(&url)
+            .basic_auth("admin", Some("test-admin-password"))
+            .send()
+            .await
+            .unwrap();
+        assert!(deleted.status().is_success());
+        assert!(deleted.headers().get(header::LOCATION).is_none());
+        assert_eq!(
+            client
+                .get(&url)
+                .basic_auth("admin", Some("test-admin-password"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let recovery = console_leader_response(StatusCode::TEMPORARY_REDIRECT.into_response());
+        assert_eq!(recovery.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(recovery.headers()[header::RETRY_AFTER], "1");
+        let message = axum::body::to_bytes(recovery.into_body(), 1024)
+            .await
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&message).contains("Open the current Raft leader"));
+        leader_server.abort();
+        follower_server.abort();
+        election.abort();
+        drop(leader);
+        drop(follower);
+        fs::remove_dir_all(leader_root).unwrap();
+        fs::remove_dir_all(follower_root).unwrap();
     }
 
     #[test]
