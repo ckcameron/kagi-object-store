@@ -4,6 +4,8 @@
 
 Kagi source and documentation are licensed under CC BY-NC-SA 4.0 under the repository `LICENSE`. Third-party dependencies retain their own copyright and license terms; the Kagi license does not replace or restrict those upstream rights.
 
+For upstream repository links and acknowledgements, see the [upstream credits index](docs/UPSTREAM-CREDITS.md).
+
 ## clay-codes
 
 `clay-codes` 0.2.x, maintained at `https://github.com/spool-labs/clay`, is licensed under the Apache License, Version 2.0. Kagi uses it as the CPU reference implementation for CLAY encoding, decoding, and repair-map semantics.

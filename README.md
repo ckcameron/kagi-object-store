@@ -99,6 +99,67 @@ measured replay uses workloads up to 1 MiB.
 [Benchmark methodology and reproduction](docs/media/reproduce/benchmark/README.md) ·
 [raw measurements](docs/media/reproduce/benchmark/benchmark.json)
 
+## Acknowledgements and upstream projects
+
+I owe a deep debt of gratitude to the engineers, developers, operators and
+researchers whose work has shaped how I think about storage systems. Kagi
+is a personal project, but it is hardly a solitary intellectual undertaking.
+Designing for failures, treating data integrity as a first-class responsibility,
+and making complicated systems operable are lessons I have learned from
+a remarkable community of people over the years.
+
+My deepest thanks in particular go to the teams and communities at:
+
+| Team or project | Where to explore their work |
+| --- | --- |
+| **Scality** | [Scality](https://github.com/scality) · [Zenko](https://github.com/scality/Zenko) · [CloudServer](https://github.com/scality/cloudserver) |
+| **MinIO** | [MinIO](https://github.com/minio/minio) |
+| **OpenDrives** | [OpenDrives](https://opendrives.com/) |
+| **Gluster** | [GlusterFS](https://github.com/gluster/glusterfs) |
+| **Ceph** | [Ceph](https://github.com/ceph/ceph) |
+| **Seagate** | [Seagate CORTX](https://github.com/Seagate/cortx) |
+| **Amazon Web Services** | [AWS open-source projects](https://github.com/aws) · [AWS Labs](https://github.com/awslabs) · [AWS-LC](https://github.com/aws/aws-lc) |
+| **OpenZFS** | [OpenZFS](https://github.com/openzfs/zfs) |
+
+Thank you, too, to the researchers behind [Raft](https://www.usenix.org/conference/atc14/technical-sessions/presentation/ongaro),
+erasure coding and regenerating codes, and to the communities of systems
+programmers who publish their research, tests, source code and hard-won
+operational knowledge. To everyone who has worked on these projects, including
+those fixing the obscure bugs, reviewing patches, writing documentation and
+answering difficult questions: you have my sincere appreciation.
+
+These are acknowledgements of inspiration and intellectual debt, not claims
+that Kagi incorporates these storage systems' source code or that their
+teams endorse, maintain or sponsor Kagi.
+
+### The open-source software Kagi builds upon
+
+I am equally grateful to the maintainers of the actual libraries and tools
+used by Kagi. Their work makes it possible for a project like this to exist.
+
+- **Storage, erasure coding and S3:** [reed-solomon-erasure](https://github.com/darrenldl/reed-solomon-erasure), [clay-codes](https://github.com/spool-labs/clay), [s3s](https://github.com/Nugine/s3s).
+- **Security, hashing and transport encryption:** [argon2](https://github.com/RustCrypto/password-hashes), [blake3](https://github.com/BLAKE3-team/BLAKE3), [chacha20poly1305](https://github.com/RustCrypto/AEADs), [fips204](https://github.com/integritychain/fips204), [md-5](https://github.com/RustCrypto/hashes), [rustls](https://github.com/rustls/rustls), [tokio-rustls](https://github.com/rustls/tokio-rustls), [quinn](https://github.com/quinn-rs/quinn).
+- **Networking, concurrency and HTTP:** [tokio](https://github.com/tokio-rs/tokio), [futures-util](https://github.com/rust-lang/futures-rs), [async-trait](https://github.com/dtolnay/async-trait), [axum](https://github.com/tokio-rs/axum), [axum-server](https://github.com/programatik29/axum-server), [reqwest](https://github.com/seanmonstar/reqwest), [tower-http](https://github.com/tower-rs/tower-http), [rayon](https://github.com/rayon-rs/rayon), [bytes](https://github.com/tokio-rs/bytes).
+- **Serialization, configuration and utilities:** [serde](https://github.com/serde-rs/serde), [serde_json](https://github.com/serde-rs/json), [serde-saphyr](https://github.com/bourumir-wyngs/serde-saphyr), [clap](https://github.com/clap-rs/clap), [anyhow](https://github.com/dtolnay/anyhow), [base64](https://github.com/marshallpierce/rust-base64), [hex](https://github.com/KokaKiwi/rust-hex), [percent-encoding](https://github.com/servo/rust-url), [uuid](https://github.com/uuid-rs/uuid), [jiff](https://github.com/BurntSushi/jiff), [rand](https://github.com/rust-random/rand), [rand_chacha](https://github.com/rust-random/rand), [statrs](https://github.com/statrs-dev/statrs).
+- **Kernel integration and native build support:** [aya](https://github.com/aya-rs/aya), [aya-ebpf](https://github.com/aya-rs/aya), [libc](https://github.com/rust-lang/libc), [cc](https://github.com/rust-lang/cc-rs).
+- **Vendored codec dependencies and test/build support:** [libm](https://github.com/rust-lang/compiler-builtins), [lru](https://github.com/jeromefroe/lru-rs), [parking_lot](https://github.com/Amanieu/parking_lot), [smallvec](https://github.com/servo/rust-smallvec), [spin](https://github.com/mvdnes/spin-rs), [quickcheck](https://github.com/BurntSushi/quickcheck), [criterion](https://github.com/bheisler/criterion.rs), [libfuzzer-sys](https://github.com/rust-fuzz/libfuzzer).
+
+- **Native libraries and platform integrations:** [AWS-LC](https://github.com/aws/aws-lc),
+  [ISA-L](https://github.com/intel/isa-l), [AOCL-LibMem](https://github.com/amd/aocl-libmem),
+  [oneTBB](https://github.com/uxlfoundation/oneTBB), [CSI](https://github.com/container-storage-interface/spec),
+  [gRPC-Go](https://github.com/grpc/grpc-go), and [Protocol Buffers for Go](https://github.com/protocolbuffers/protobuf-go).
+- **Incorporated code:** the supplied fileguard-rs code from which the security
+  workspace was adapted is acknowledged in [its preserved upstream README](security/FILEGUARD-UPSTREAM.md)
+  and [Third-Party Notices](THIRD-PARTY-NOTICES.md). No public repository URL
+  was supplied for that archive.
+
+[**Complete upstream repository and dependency credits →**](docs/UPSTREAM-CREDITS.md)
+lists every external Rust package/version in the four checked-in Cargo
+lockfiles, grouped by upstream repository, plus the explicitly selected
+Go, native, deployment, CI and demonstration tools. Each linked package
+retains its own license; see [Third-Party Notices](THIRD-PARTY-NOTICES.md).
+Thank you to the maintainers and contributors of all of these projects.
+
 ## What is in this edition
 
 The security subsystem integrates the supplied fileguard eBPF/LSM code with the distributed
