@@ -1,0 +1,97 @@
+{
+  "voters": 12,
+  "quorum": 7,
+  "leader": "bench-host-08",
+  "term": 1,
+  "commit_before": 3,
+  "phases": [
+    {
+      "bytes_per_object": 4096,
+      "objects": 32,
+      "concurrency": 6,
+      "geometry": [
+        4,
+        6
+      ],
+      "put": {
+        "wall_seconds": 19.59583009700009,
+        "mib_per_sec": 0.0063789081340900255,
+        "ops_per_sec": 1.6330004823270465,
+        "p50_ms": 3855.742485500059,
+        "p95_ms": 4815.082011999948
+      },
+      "get": {
+        "wall_seconds": 2.9093374630001563,
+        "mib_per_sec": 0.042965108582178,
+        "ops_per_sec": 10.999067797037569,
+        "p50_ms": 492.24713800003883,
+        "p95_ms": 667.2436429998925
+      },
+      "verified": 32
+    },
+    {
+      "bytes_per_object": 262144,
+      "objects": 24,
+      "concurrency": 6,
+      "geometry": [
+        4,
+        6
+      ],
+      "put": {
+        "wall_seconds": 26.81592523800009,
+        "mib_per_sec": 0.22374764050645432,
+        "ops_per_sec": 0.8949905620258173,
+        "p50_ms": 6488.452012999687,
+        "p95_ms": 7544.334597000216
+      },
+      "get": {
+        "wall_seconds": 3.663097131000086,
+        "mib_per_sec": 1.6379582046086507,
+        "ops_per_sec": 6.551832818434603,
+        "p50_ms": 930.4125619999013,
+        "p95_ms": 1112.1320829997785
+      },
+      "verified": 24
+    },
+    {
+      "bytes_per_object": 1048576,
+      "objects": 12,
+      "concurrency": 4,
+      "geometry": [
+        4,
+        6
+      ],
+      "put": {
+        "wall_seconds": 17.908457549000104,
+        "mib_per_sec": 0.6700744587950292,
+        "ops_per_sec": 0.6700744587950292,
+        "p50_ms": 5847.787381999979,
+        "p95_ms": 5998.155364000013
+      },
+      "get": {
+        "wall_seconds": 2.682096347999959,
+        "mib_per_sec": 4.474112202922318,
+        "ops_per_sec": 4.474112202922318,
+        "p50_ms": 786.6216340000847,
+        "p95_ms": 1227.1852620001482
+      },
+      "verified": 12
+    }
+  ],
+  "scope": "local synthetic loopback cluster, directory-backed, client wall-clock test",
+  "modeled_topology": {
+    "hosts": 12,
+    "sites": 4,
+    "racks": 12,
+    "disks": 72,
+    "logical_capacity_bytes": 19327352832
+  },
+  "commit_after": 137,
+  "deleted": 68,
+  "generated_keys": 68,
+  "source_commit": "d20e11a3f1fb11194982f077bc0b39cbe9a0752f",
+  "build_profile": "portable optimized release cargo build --locked --offline --release --bin kagi-cluster-host",
+  "binary_sha256": "56ea2fadf88223689e9f0b0642ed64fc1dbf3f9da9467111fba690db7eb0a534",
+  "environment": "single cloud Linux x86_64 host, loopback TLS, synthetic directory-backed disks; no physical failure-domain or hardware acceleration claims",
+  "failed_prior_attempt": "4 MiB native PUT returned broken pipe; earlier two phases passed 56 readbacks; synthetic private state torn down. That run is not mixed with this fresh successful 1 MiB run."
+}

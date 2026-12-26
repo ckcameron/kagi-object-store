@@ -1,0 +1,52 @@
+{
+  "commit": "d20e11a3f1fb11194982f077bc0b39cbe9a0752f",
+  "before": {
+    "node_id": "demo-host-1",
+    "leader": "demo-host-1",
+    "term": 1,
+    "quorum": 4,
+    "voters": [
+      "demo-host-1",
+      "demo-host-2",
+      "demo-host-3",
+      "demo-host-4",
+      "demo-host-5",
+      "demo-host-6",
+      "demo-host-7"
+    ],
+    "commit_index": 50
+  },
+  "events": [
+    "Overview / live node and object counters",
+    "Performance / live and historical metrics",
+    "Object explorer and data operations",
+    "Object PUT / uploaded and versioned",
+    "Object GET / verified exact bytes",
+    "Lifecycle / compliance retention saved",
+    "Cluster / membership, quorum and layout",
+    "Storage controls / membership, capacity and repair",
+    "Maintenance / scrub submitted",
+    "Node task queues / observed progress",
+    "Node tasks / completion history",
+    "Logs / authenticated node log console",
+    "Security / integrity and live events",
+    "Object DELETE / logical marker, not purge"
+  ],
+  "after": {
+    "node_id": "demo-host-1",
+    "leader": "demo-host-1",
+    "term": 1,
+    "quorum": 4,
+    "voters": [
+      "demo-host-1",
+      "demo-host-2",
+      "demo-host-3",
+      "demo-host-4",
+      "demo-host-5",
+      "demo-host-6",
+      "demo-host-7"
+    ],
+    "commit_index": 71
+  },
+  "download_verified": true
+}

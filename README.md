@@ -23,6 +23,56 @@ for the source-controlled reference.
 
 Kagi divides a 60-bit object keyspace evenly among storage hosts in planner-managed deployments. It places replicated or erasure-coded chunks across failure domains, keeps authoritative metadata in Raft, and exposes the same storage substrate through object, namespace, and virtual-block abstractions. The project also includes a Monte Carlo topology planner, CUDA acceleration paths, failure/recovery control, lifecycle and immutability features, post-quantum authenticated internal traffic, and an embedded browser-based operations console.
 
+## See Kagi in action
+
+These short GIFs are captured from actual runs of Kagi 0.39.0 at
+[`d20e11a`](https://github.com/ckcameron/kagi-object-store/commit/d20e11a3f1fb11194982f077bc0b39cbe9a0752f).
+Playback is condensed; these are disposable labs, not production performance
+or physical failure-domain claims. No real data or credentials are shown.
+
+### Configuration and placement planner
+
+[![Real CPU planner run and validated deployment output](docs/media/planner.gif)](docs/media/planner.gif)
+
+The seven-host, 42-disk example is planned with the reduced-confidence CPU
+preset; `inspect-plan` then validates the resulting deployment.
+[Planner documentation](docs/MONTECARLO.md) · [capture instructions](docs/media/README.md#configuration-and-placement-planner)
+
+### One-command container demo
+
+[![Actual CI replay of planning, seven-node quorum, I/O, recovery and cleanup](docs/media/demo.gif)](docs/media/demo.gif)
+
+A condensed replay of the actual
+[successful Docker CI job](https://github.com/ckcameron/kagi-object-store/actions/runs/51953200459/job/160629494594):
+planner-to-cluster startup, authenticated I/O, repair, degraded quorum,
+restoration and teardown. The original timestamps are retained.
+[Demo guide](deploy/demo/README.md) · [capture provenance](docs/media/reproduce/demo/README.md)
+
+### Web operations console
+
+[![Live Kagi console tour of all eight tabs](docs/media/console.gif)](docs/media/console.gif)
+
+A live browser tour of the real seven-voter native demo: overview,
+performance, cluster management and layout controls, node task queues,
+object PUT/GET/DELETE and exploration, bucket lifecycle/retention, logs,
+and security/integrity. Object readback was byte-verified; a scrub was
+submitted and its task progress observed.
+[Web console documentation](docs/WEB-CONSOLE.md) · [capture provenance](docs/media/reproduce/console/README.md)
+
+### Larger cluster benchmark
+
+[![Measured native object workload on a modeled twelve-host cluster](docs/media/benchmark.gif)](docs/media/benchmark.gif)
+
+A portable optimized CPU release running 12 actual native node processes,
+72 directory-backed disks, four modeled sites and twelve racks. The workload
+uses concurrent native PUT and GET against multiple voters with verified
+SHA-256 readback and logical deletion. Throughput and latency are actual client
+wall-clock measurements on **one shared machine**, not hardware or multi-site
+performance claims. The initial 4 MiB native PUT attempt failed; the complete
+measured replay uses workloads up to 1 MiB.
+[Benchmark methodology and reproduction](docs/media/reproduce/benchmark/README.md) ·
+[raw measurements](docs/media/reproduce/benchmark/benchmark.json)
+
 ## What is in this edition
 
 The security subsystem integrates the supplied fileguard eBPF/LSM code with the distributed
