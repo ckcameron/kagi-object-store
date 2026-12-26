@@ -8,8 +8,9 @@ Use only newly created disposable lab state for reproduction. Do not record
 production data, secret keys, passwords or signed request headers.
 
 The [still previews](stills/README.md) are original palette PNG frames extracted
-from these same GIFs (no restaging or synthetic data). The README uses stills
-by default so the looping animations are opt-in.
+from these same GIFs (no restaging or synthetic data). The root README embeds
+the looping animations directly; the still gallery remains available for
+motion-free viewing.
 
 ## Configuration and placement planner
 

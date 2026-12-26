@@ -40,15 +40,15 @@ These short GIFs are captured from actual runs of Kagi 0.39.0 at
 Playback is condensed; these are disposable labs, not production performance
 or physical failure-domain claims. No real data or credentials are shown.
 
-The previews below are still frames. Select a preview or its **Play GIF** link
-to open the original animation, or expand the optional gallery below.
-The static previews do not auto-play.
+The four original GIFs are embedded directly below for automatic inline playback
+(where supported by your viewer). For motion-free viewing, use the
+[still-image gallery](docs/media/stills/README.md).
 
 ### Configuration and placement planner
 
-[![Still from the real CPU planner run and validated deployment output](docs/media/stills/planner-still.png)](docs/media/planner.gif)
+![Actual CPU planner run and validated deployment output](docs/media/planner.gif)
 
-[▶ Play planner GIF](docs/media/planner.gif)
+[Motion-free planner preview](docs/media/stills/planner-still.png)
 
 The seven-host, 42-disk example is planned with the reduced-confidence CPU
 preset; `inspect-plan` then validates the resulting deployment.
@@ -56,9 +56,9 @@ preset; `inspect-plan` then validates the resulting deployment.
 
 ### One-command container demo
 
-[![Still from actual CI replay of planning, seven-node quorum, I/O, recovery and cleanup](docs/media/stills/demo-still.png)](docs/media/demo.gif)
+![Actual CI replay of planning, seven-node quorum, I/O, recovery and cleanup](docs/media/demo.gif)
 
-[▶ Play demo GIF](docs/media/demo.gif)
+[Motion-free demo preview](docs/media/stills/demo-still.png)
 
 A condensed replay of the actual
 [successful Docker CI job](https://github.com/ckcameron/kagi-object-store/actions/runs/51953200459/job/160629494594):
@@ -72,9 +72,9 @@ restoration and teardown. The original timestamps are retained.
 
 Previous visual theme, captured on the same version of Kagi runtime:
 
-[![Still from the live Kagi console tour of all eight tabs](docs/media/stills/console-overview.png)](docs/media/console.gif)
+![Live Kagi console tour of all eight tabs](docs/media/console.gif)
 
-[▶ Play console GIF](docs/media/console.gif) · [Browse all eight still screenshots](docs/WEB-CONSOLE.md#live-console-gallery)
+[Browse all eight still screenshots](docs/WEB-CONSOLE.md#live-console-gallery)
 
 A live browser tour of the real seven-voter native demo: overview,
 performance, cluster management and layout controls, node task queues,
@@ -85,9 +85,9 @@ submitted and its task progress observed.
 
 ### Larger cluster benchmark
 
-[![Still from the measured native object workload on a modeled twelve-host cluster](docs/media/stills/benchmark-still.png)](docs/media/benchmark.gif)
+![Measured native object workload on a modeled twelve-host cluster](docs/media/benchmark.gif)
 
-[▶ Play benchmark GIF](docs/media/benchmark.gif)
+[Motion-free benchmark preview](docs/media/stills/benchmark-still.png)
 
 A portable optimized CPU release running 12 actual native node processes,
 72 directory-backed disks, four modeled sites and twelve racks. The workload
@@ -99,26 +99,66 @@ measured replay uses workloads up to 1 MiB.
 [Benchmark methodology and reproduction](docs/media/reproduce/benchmark/README.md) ·
 [raw measurements](docs/media/reproduce/benchmark/benchmark.json)
 
-<details>
-<summary>Play all four animated demos inline (collapse to stop viewing motion)</summary>
+## Acknowledgements and upstream projects
 
-**Configuration planner**
+I owe a deep debt of gratitude to the engineers, developers, operators and
+researchers whose work has shaped how I think about storage systems. Kagi
+is a personal project, but it is hardly a solitary intellectual undertaking.
+Designing for failures, treating data integrity as a first-class responsibility,
+and making complicated systems operable are lessons I have learned from
+a remarkable community of people over the years.
 
-![Actual planner execution and plan validation](docs/media/planner.gif)
+My deepest thanks in particular go to the teams and communities at:
 
-**One-command demo**
+| Team or project | Where to explore their work |
+| --- | --- |
+| **Scality** | [Scality](https://github.com/scality) · [Zenko](https://github.com/scality/Zenko) · [CloudServer](https://github.com/scality/cloudserver) |
+| **MinIO** | [MinIO](https://github.com/minio/minio) |
+| **OpenDrives** | [OpenDrives](https://opendrives.com/) |
+| **Gluster** | [GlusterFS](https://github.com/gluster/glusterfs) |
+| **Ceph** | [Ceph](https://github.com/ceph/ceph) |
+| **Seagate** | [Seagate CORTX](https://github.com/Seagate/cortx) |
+| **Amazon Web Services** | [AWS open-source projects](https://github.com/aws) · [AWS Labs](https://github.com/awslabs) · [AWS-LC](https://github.com/aws/aws-lc) |
+| **OpenZFS** | [OpenZFS](https://github.com/openzfs/zfs) |
 
-![Actual seven-node CI demo replay](docs/media/demo.gif)
+Thank you, too, to the researchers behind [Raft](https://www.usenix.org/conference/atc14/technical-sessions/presentation/ongaro),
+erasure coding and regenerating codes, and to the communities of systems
+programmers who publish their research, tests, source code and hard-won
+operational knowledge. To everyone who has worked on these projects, including
+those fixing the obscure bugs, reviewing patches, writing documentation and
+answering difficult questions: you have my sincere appreciation.
 
-**Web operations console**
+These are acknowledgements of inspiration and intellectual debt, not claims
+that Kagi incorporates these storage systems' source code or that their
+teams endorse, maintain or sponsor Kagi.
 
-![Actual live console tour](docs/media/console.gif)
+### The open-source software Kagi builds upon
 
-**12-node benchmark**
+I am equally grateful to the maintainers of the actual libraries and tools
+used by Kagi. Their work makes it possible for a project like this to exist.
 
-![Measured synthetic benchmark replay](docs/media/benchmark.gif)
+- **Storage, erasure coding and S3:** [reed-solomon-erasure](https://github.com/darrenldl/reed-solomon-erasure), [clay-codes](https://github.com/spool-labs/clay), [s3s](https://github.com/Nugine/s3s).
+- **Security, hashing and transport encryption:** [argon2](https://github.com/RustCrypto/password-hashes), [blake3](https://github.com/BLAKE3-team/BLAKE3), [chacha20poly1305](https://github.com/RustCrypto/AEADs), [fips204](https://github.com/integritychain/fips204), [md-5](https://github.com/RustCrypto/hashes), [rustls](https://github.com/rustls/rustls), [tokio-rustls](https://github.com/rustls/tokio-rustls), [quinn](https://github.com/quinn-rs/quinn).
+- **Networking, concurrency and HTTP:** [tokio](https://github.com/tokio-rs/tokio), [futures-util](https://github.com/rust-lang/futures-rs), [async-trait](https://github.com/dtolnay/async-trait), [axum](https://github.com/tokio-rs/axum), [axum-server](https://github.com/programatik29/axum-server), [reqwest](https://github.com/seanmonstar/reqwest), [tower-http](https://github.com/tower-rs/tower-http), [rayon](https://github.com/rayon-rs/rayon), [bytes](https://github.com/tokio-rs/bytes).
+- **Serialization, configuration and utilities:** [serde](https://github.com/serde-rs/serde), [serde_json](https://github.com/serde-rs/json), [serde-saphyr](https://github.com/bourumir-wyngs/serde-saphyr), [clap](https://github.com/clap-rs/clap), [anyhow](https://github.com/dtolnay/anyhow), [base64](https://github.com/marshallpierce/rust-base64), [hex](https://github.com/KokaKiwi/rust-hex), [percent-encoding](https://github.com/servo/rust-url), [uuid](https://github.com/uuid-rs/uuid), [jiff](https://github.com/BurntSushi/jiff), [rand](https://github.com/rust-random/rand), [rand_chacha](https://github.com/rust-random/rand), [statrs](https://github.com/statrs-dev/statrs).
+- **Kernel integration and native build support:** [aya](https://github.com/aya-rs/aya), [aya-ebpf](https://github.com/aya-rs/aya), [libc](https://github.com/rust-lang/libc), [cc](https://github.com/rust-lang/cc-rs).
+- **Vendored codec dependencies and test/build support:** [libm](https://github.com/rust-lang/compiler-builtins), [lru](https://github.com/jeromefroe/lru-rs), [parking_lot](https://github.com/Amanieu/parking_lot), [smallvec](https://github.com/servo/rust-smallvec), [spin](https://github.com/mvdnes/spin-rs), [quickcheck](https://github.com/BurntSushi/quickcheck), [criterion](https://github.com/bheisler/criterion.rs), [libfuzzer-sys](https://github.com/rust-fuzz/libfuzzer).
 
-</details>
+- **Native libraries and platform integrations:** [AWS-LC](https://github.com/aws/aws-lc),
+  [ISA-L](https://github.com/intel/isa-l), [AOCL-LibMem](https://github.com/amd/aocl-libmem),
+  [oneTBB](https://github.com/uxlfoundation/oneTBB), [CSI](https://github.com/container-storage-interface/spec),
+  [gRPC-Go](https://github.com/grpc/grpc-go), and [Protocol Buffers for Go](https://github.com/protocolbuffers/protobuf-go).
+- **Incorporated code:** the supplied fileguard-rs code from which the security
+  workspace was adapted is acknowledged in [its preserved upstream README](security/FILEGUARD-UPSTREAM.md)
+  and [Third-Party Notices](THIRD-PARTY-NOTICES.md). No public repository URL
+  was supplied for that archive.
+
+[**Complete upstream repository and dependency credits →**](docs/UPSTREAM-CREDITS.md)
+lists every external Rust package/version in the four checked-in Cargo
+lockfiles, grouped by upstream repository, plus the explicitly selected
+Go, native, deployment, CI and demonstration tools. Each linked package
+retains its own license; see [Third-Party Notices](THIRD-PARTY-NOTICES.md).
+Thank you to the maintainers and contributors of all of these projects.
 
 ## What is in this edition
 
