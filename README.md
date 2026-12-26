@@ -40,15 +40,15 @@ These short GIFs are captured from actual runs of Kagi 0.39.0 at
 Playback is condensed; these are disposable labs, not production performance
 or physical failure-domain claims. No real data or credentials are shown.
 
-The previews below are still frames. Select a preview or its **Play GIF** link
-to open the original animation, or expand the optional gallery below.
-The static previews do not auto-play.
+The four original GIFs are embedded directly below for automatic inline playback
+(where supported by your viewer). For motion-free viewing, use the
+[still-image gallery](docs/media/stills/README.md).
 
 ### Configuration and placement planner
 
-[![Still from the real CPU planner run and validated deployment output](docs/media/stills/planner-still.png)](docs/media/planner.gif)
+![Actual CPU planner run and validated deployment output](docs/media/planner.gif)
 
-[▶ Play planner GIF](docs/media/planner.gif)
+[Motion-free planner preview](docs/media/stills/planner-still.png)
 
 The seven-host, 42-disk example is planned with the reduced-confidence CPU
 preset; `inspect-plan` then validates the resulting deployment.
@@ -56,9 +56,9 @@ preset; `inspect-plan` then validates the resulting deployment.
 
 ### One-command container demo
 
-[![Still from actual CI replay of planning, seven-node quorum, I/O, recovery and cleanup](docs/media/stills/demo-still.png)](docs/media/demo.gif)
+![Actual CI replay of planning, seven-node quorum, I/O, recovery and cleanup](docs/media/demo.gif)
 
-[▶ Play demo GIF](docs/media/demo.gif)
+[Motion-free demo preview](docs/media/stills/demo-still.png)
 
 A condensed replay of the actual
 [successful Docker CI job](https://github.com/ckcameron/kagi-object-store/actions/runs/51953200459/job/160629494594):
@@ -72,9 +72,9 @@ restoration and teardown. The original timestamps are retained.
 
 Previous visual theme, captured on the same version of Kagi runtime:
 
-[![Still from the live Kagi console tour of all eight tabs](docs/media/stills/console-overview.png)](docs/media/console.gif)
+![Live Kagi console tour of all eight tabs](docs/media/console.gif)
 
-[▶ Play console GIF](docs/media/console.gif) · [Browse all eight still screenshots](docs/WEB-CONSOLE.md#live-console-gallery)
+[Browse all eight still screenshots](docs/WEB-CONSOLE.md#live-console-gallery)
 
 A live browser tour of the real seven-voter native demo: overview,
 performance, cluster management and layout controls, node task queues,
@@ -85,9 +85,9 @@ submitted and its task progress observed.
 
 ### Larger cluster benchmark
 
-[![Still from the measured native object workload on a modeled twelve-host cluster](docs/media/stills/benchmark-still.png)](docs/media/benchmark.gif)
+![Measured native object workload on a modeled twelve-host cluster](docs/media/benchmark.gif)
 
-[▶ Play benchmark GIF](docs/media/benchmark.gif)
+[Motion-free benchmark preview](docs/media/stills/benchmark-still.png)
 
 A portable optimized CPU release running 12 actual native node processes,
 72 directory-backed disks, four modeled sites and twelve racks. The workload
@@ -98,27 +98,6 @@ performance claims. The initial 4 MiB native PUT attempt failed; the complete
 measured replay uses workloads up to 1 MiB.
 [Benchmark methodology and reproduction](docs/media/reproduce/benchmark/README.md) ·
 [raw measurements](docs/media/reproduce/benchmark/benchmark.json)
-
-<details>
-<summary>Play all four animated demos inline (collapse to stop viewing motion)</summary>
-
-**Configuration planner**
-
-![Actual planner execution and plan validation](docs/media/planner.gif)
-
-**One-command demo**
-
-![Actual seven-node CI demo replay](docs/media/demo.gif)
-
-**Web operations console**
-
-![Actual live console tour](docs/media/console.gif)
-
-**12-node benchmark**
-
-![Measured synthetic benchmark replay](docs/media/benchmark.gif)
-
-</details>
 
 ## What is in this edition
 
