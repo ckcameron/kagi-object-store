@@ -28,6 +28,11 @@ using the [operator guide](../../../docs/OPERATIONS.md).
 
 ## Kubernetes CSI driver
 
+The bundled driver reports the Kagi source release (0.0.2) in CSI plugin identity.
+Use `kagi-csi --version` or `kagi-volume-nbd --version` to inspect the built
+components. The CSI specification and third-party sidecar image versions are
+independent. The image tags below are local build examples, not published release artifacts.
+
 `deploy/kubernetes/csi` contains a CSI controller/node implementation. The controller creates thin-provisioned Kagi volumes through `POST /v1/volumes`. Controller publish/unpublish uses Kagi's Raft-backed SCSI persistent-reservation API to fence a volume to one Kubernetes node. Each node stages a volume by starting the Kagi NBD frontend locally, attaching an available `/dev/nbdN`, and then publishes either a raw block device or an ext4 filesystem into a pod. Node staging state and NBD logs live under the kubelet plugin directory,
 `/var/lib/kubelet/plugins/csi.kagi.io/volumes` in the example deployment.
 

@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "kagi-object-store"
-version = "0.39.0"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "argon2",

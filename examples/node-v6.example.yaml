@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
-# Kagi 0.39 runtime node configuration reference.
+# Kagi 0.0.2 runtime node configuration reference.
 #
 # Every currently deserialized node/cluster parameter is represented or explained
 # here. "Required" means there is no configuration default. Defaults shown below
@@ -47,7 +47,7 @@ cluster:
     quic_min_bytes: 65536
     # Default: 268435456 (256 MiB). Maximum accepted QUIC request/response body.
     max_frame_bytes: 268435456
-    # Default: true. RDMA preference flag. In 0.39 RDMA fields are groundwork;
+    # Default: true. RDMA preference flag. In 0.0.2 RDMA fields are groundwork;
     # an rdma_endpoint does not by itself mean a functional RDMA backend is active.
     prefer_rdma: true
     # Default: 262144 (256 KiB). Intended minimum payload for RDMA selection.
@@ -80,7 +80,7 @@ cluster:
       endpoint: https://10.0.1.11:7400 # Required HTTPS control/fallback endpoint.
       quic_endpoint: 10.0.1.11:7400    # Optional, default null; UDP host:port.
       quic_server_name: host-a1.example.internal # Optional TLS certificate name for QUIC.
-      rdma_endpoint: null               # Optional, default null; reserved 0.39 RDMA-CM address.
+      rdma_endpoint: null               # Optional, default null; reserved 0.0.2 RDMA-CM address.
       site: site-a                      # Optional, default null; site failure domain.
       rack: rack-a1                     # Optional, default null; rack failure domain.
       disks:

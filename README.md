@@ -4,12 +4,15 @@
 
 ![Kagi distributed object storage: planning, Raft metadata, erasure coding and operations console. Experimental, not production-ready.](docs/visual/kagi-banner.svg)
 
-**Latest published release: [v0.0.1](https://github.com/ckcameron/kagi-object-store/releases/tag/v0.0.1).**
+**Current source version: `0.0.2`.** [GitHub Releases](https://github.com/ckcameron/kagi-object-store/releases)
 
-The source on `main` identifies itself as version `0.39.0`. The public release
-tag and source development version are separate historical version tracks;
-use the [Releases page](https://github.com/ckcameron/kagi-object-store/releases)
-for published artifacts, or pin an exact source revision.
+Version 0.0.2 normalizes the previous 0.39.0 source development track to the
+public release numbering. The existing [v0.0.1 release](https://github.com/ckcameron/kagi-object-store/releases/tag/v0.0.1)
+and historical development records remain unchanged. The Releases page is the
+authoritative publication record; a checkout with a source version not yet
+listed there is a release candidate. See the [changelog](CHANGELOG.md) and
+[upgrade requirements](docs/OPERATIONS.md#automatic-metadata-leader-routing).
+
 
 > [!WARNING]
 > Kagi is experimental and not production-ready. See the [implementation status](#implementation-status), [design boundaries](#design-boundaries) and [warranty disclaimer](#warranty-disclaimer) before deploying.
@@ -210,7 +213,7 @@ opt-in and requires the separate BPF build plus target-kernel validation. See th
 
 ## Implementation status
 
-The inventory below describes the implemented 0.39 source tree, but not every item has the same
+The inventory below describes the implemented 0.0.2 source tree, but not every item has the same
 runtime or validation status. The following boundaries are material:
 
 - **Runtime complete:** replication, Reed-Solomon, product-matrix MSR, CLAY, exact repair,
@@ -637,7 +640,7 @@ RustSec/dependency checks, unsafe-code inventory, Miri, native sanitizers, and s
 campaigns; see `docs/SECURITY-VALIDATION.md`. NVIDIA builds can additionally run
 `bash scripts/kagi-gpu-sanitize` under Compute Sanitizer.
 
-Kagi 0.39 also includes `kagi-bench`, a correctness-checked compute/data-path benchmark that
+Kagi 0.0.2 also includes `kagi-bench`, a correctness-checked compute/data-path benchmark that
 reports encoding/reconstruction throughput and latency plus actual CPU/GPU dispatch counters.
 `bash scripts/kagi-perf-demo` builds for the selected CPU target, writes JSON/text results,
 captures Linux `perf stat` counters when available, and runs the Criterion regression suite.

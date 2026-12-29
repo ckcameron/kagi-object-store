@@ -334,6 +334,10 @@ uncommitted batches. Random streams retain their original trial indices and
 batch results reduce in a fixed order, independent of worker scheduling.
 
 Resume reuses saved settings and refuses conflicting simulation options or a
-different Kagi version. Corrupt committed records stop the run. Completed batches
+different Kagi version. The 0.0.2 public-version normalization preserves this
+boundary: use the original 0.39.0 binary to resume a checkpoint written by
+0.39.0, or start a fresh 0.0.2 simulation with the original topology and settings.
+Do not edit the checkpoint version or move batches between versions. Corrupt
+committed records stop the run. Completed batches
 are reused while deterministic orchestration is replayed. Final outputs and the
 admission key are also written atomically. Saved output paths are absolute, so a resume can start from another working directory.

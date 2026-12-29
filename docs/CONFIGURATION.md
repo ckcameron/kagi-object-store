@@ -4,7 +4,7 @@
 
 ## Runtime node configuration
 
-`examples/node-v6.example.yaml` is the canonical, self-documenting 0.39 runtime
+`examples/node-v6.example.yaml` is the canonical, self-documenting 0.0.2 runtime
 configuration. It intentionally includes every field currently deserialized by
 `kagi-cluster-host`, including optional fields, accepted values, units, bounds,
 security implications, and defaults. Use it as a starting point for a new node and fill in the planned topology and
@@ -28,7 +28,7 @@ important defaults are:
 | `cluster.transport.prefer_quic` | true | prefer QUIC when compiled/configured |
 | `cluster.transport.quic_min_bytes` | 65,536 | QUIC selection threshold |
 | `cluster.transport.max_frame_bytes` | 268,435,456 | framed body limit |
-| `cluster.transport.prefer_rdma` | true | RDMA policy preference; 0.39 groundwork only |
+| `cluster.transport.prefer_rdma` | true | RDMA policy preference; 0.0.2 groundwork only |
 | `cluster.transport.rdma_min_bytes` | 262,144 | intended RDMA threshold |
 | `cluster.erasure.backend` | `auto` | runtime compute backend |
 | `cluster.erasure.scheme` | `clay` | codec for new EC objects |
@@ -121,7 +121,7 @@ internal client stops at HTTP redirects. See [security notes](SECURITY.md).
 
 QUIC requires the `quic` Cargo feature, a peer `quic_endpoint`, and TLS material.
 QUIC is TLS 1.3-only and Kagi disables 0-RTT for mutation traffic. HTTPS remains the
-fallback. The 0.39 `prefer_rdma`, `rdma_min_bytes`, and `rdma_endpoint` fields are
+fallback. The 0.0.2 `prefer_rdma`, `rdma_min_bytes`, and `rdma_endpoint` fields are
 an explicit configuration boundary for RDMA work; they must not be interpreted as
 evidence that the running build has a functional RDMA data path.
 

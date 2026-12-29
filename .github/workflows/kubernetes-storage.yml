@@ -50,6 +50,11 @@ jobs:
         run: go mod tidy
       - name: Build CSI container image
         run: docker build -f deploy/kubernetes/csi/Dockerfile --build-arg KAGI_BUILD_PROFILE=portable -t kagi-csi:ci .
+      - name: Check bundled CSI and NBD product version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "$(docker run --rm kagi-csi:ci --version)" = "kagi-csi $version"
+          test "$(docker run --rm --entrypoint /usr/local/bin/kagi-volume-nbd kagi-csi:ci --version)" = "kagi-volume-nbd $version"
       - name: Test CSI driver
         working-directory: deploy/kubernetes/csi
         run: go test -race ./...

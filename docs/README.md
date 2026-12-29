@@ -6,7 +6,7 @@
 
 [![Runtime architecture: requests, metadata consensus and fragment storage](visual/architecture.svg)](ARCHITECTURE.md)
 
-This directory is the reference for the **current checkout**, not a guarantee
+This directory is the reference for Kagi **0.0.2** in the current checkout, not a guarantee
 that every optional device or platform is supported in production. Use the
 [implementation status](../README.md#implementation-status) and
 [design boundaries](../README.md#design-boundaries) when evaluating Kagi.

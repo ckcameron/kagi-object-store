@@ -6,6 +6,58 @@ Copyright (c) 2026 CK Cameron. Licensed under CC BY-NC-SA 4.0.
 
 Last signed update: 11 November, 2026
 
+## 0.0.2 — experimental public release normalization
+
+This source edition uses the public release numbering rather than the former
+0.39.0 development track. The historical v0.0.1 GitHub tag, development release
+records, protocol/schema versions, dependencies, and evidence captures are
+preserved. The previous tag and current source are separate histories; this is
+a snapshot of the current tested source rather than a linear upgrade guarantee.
+
+Selected changes incorporated in this source edition:
+
+- Deterministic 60-bit planner/runtime host ranges, validated concurrent
+  failure-domain placement, and generation of concrete deployment layouts
+  ([placement integration](https://github.com/ckcameron/kagi-object-store/commit/bbbb3d9e91729a7373612644240b00fe7e9b49cc)).
+- Isolated one-command Docker/Podman demo with planned seven-voter metadata
+  quorum, directory-backed disks, generated admin credentials, authenticated
+  CLI, native/S3 readback, repair, degraded-quorum verification and safe cleanup
+  ([#27](https://github.com/ckcameron/kagi-object-store/pull/27),
+  [#29](https://github.com/ckcameron/kagi-object-store/pull/29),
+  [#30](https://github.com/ckcameron/kagi-object-store/pull/30),
+  [#31](https://github.com/ckcameron/kagi-object-store/pull/31),
+  [#37](https://github.com/ckcameron/kagi-object-store/pull/37)).
+- Functional authenticated browser object operations, lifecycle retention,
+  validated cluster membership/layout controls and observed per-node task state
+  ([#32](https://github.com/ckcameron/kagi-object-store/pull/32)).
+- Transparent metadata-leader routing that preserves original S3 SigV4 and
+  console request authentication; bounded connectivity and telemetry/log
+  collection ([#33](https://github.com/ckcameron/kagi-object-store/pull/33),
+  [#34](https://github.com/ckcameron/kagi-object-store/pull/34),
+  [#35](https://github.com/ckcameron/kagi-object-store/pull/35),
+  [#36](https://github.com/ckcameron/kagi-object-store/pull/36)).
+- Committed-prefix Raft read barrier with current-term no-op when required
+  ([#38](https://github.com/ckcameron/kagi-object-store/pull/38)).
+- Full optimized container build and packaged runtime dependencies, with a
+  smaller portable CPU demo option ([#28](https://github.com/ckcameron/kagi-object-store/pull/28)).
+- Authentic planner, demo, console and benchmark evidence, refreshed visual
+  documentation and console, and source/guide navigation improvements
+  ([#39](https://github.com/ckcameron/kagi-object-store/pull/39),
+  [#40](https://github.com/ckcameron/kagi-object-store/pull/40),
+  [#41](https://github.com/ckcameron/kagi-object-store/pull/41)).
+- Canonical product version in Cargo, all Rust binaries, the bundled CSI
+  driver identity and output, examples and manual pages, with CI consistency
+  checks. Historical evidence retains the version it actually measured.
+
+**Upgrade boundaries:** the current-term no-op is a new Raft command variant;
+stop and upgrade all metadata voters together to one exact build. Mixed-version
+rolling upgrades are not supported. The planner's checkpoint binds the source
+version; resume a 0.39.0 checkpoint with its original binary or run a fresh
+0.0.2 simulation. A version number does not establish an on-disk migration or
+production readiness. Consult [operations](docs/OPERATIONS.md),
+[planner resume](docs/MONTECARLO.md#periodic-saves-and-resume) and
+[hardware validation](docs/HARDWARE-VALIDATION.md).
+
 ## 0.39.0 (development) — accelerated transports, hardened telemetry, validation and benchmarking
 
 - Bind GC deletion fences to recorded local replicas and recheck retention and references on both local and remote deletion paths; preserve incomplete archive sources.

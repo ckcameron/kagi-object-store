@@ -47,7 +47,7 @@ use tokio::{
 ///
 /// The control plane remains authenticated independently of the selected data transport.
 /// QUIC is optional at compile time and falls back to HTTPS when unavailable. RDMA fields
-/// reserve the 0.39 policy surface; an advertised RDMA endpoint is not an availability claim.
+/// reserve the 0.0.2 policy surface; an advertised RDMA endpoint is not an availability claim.
 pub struct DataTransportConfig {
     /// Prefer QUIC for eligible fragment traffic. Default: true.
     #[serde(default = "default_true")]
