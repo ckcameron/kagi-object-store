@@ -2,6 +2,8 @@
 
 # Motion-free capture previews
 
+[Project home](../../../README.md) · [Documentation map](../../../docs/README.md)
+
 Original, full-size still frames from the four recorded clips in
 [the capture notes](../README.md). They contain actual captured or measured
 disposable-lab evidence, not a simulated production cluster. Select a PNG to

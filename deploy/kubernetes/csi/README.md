@@ -2,6 +2,8 @@
 
 # Kagi VM and Kubernetes storage deployment
 
+[Project home](../../../README.md) · [Documentation map](../../../docs/README.md) · [Eight-VM KVM lab](#eight-vm-kvm-lab) · [Kubernetes CSI driver](#kubernetes-csi-driver)
+
 ## Eight-VM KVM lab
 
 `deploy/vm/deploy-kagi-lab.sh` creates Ubuntu 24.04 guests `kagi-a1..a4` and `kagi-b1..b4` using libvirt/KVM. Network A is NATed `10.1.0.0/24`, network B is NATed `10.2.0.0/24`; the guest L2 networks are separate. Each VM has UEFI, a virtio root disk, six virtual NVMe data disks (5 GiB each by default), cloud-init, guest agent, and SSH-key login from the host.

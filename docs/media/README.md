@@ -2,6 +2,8 @@
 
 # Kagi demo capture notes
 
+[Project home](../../README.md) · [Documentation map](../../docs/README.md) · [Configuration and placement planner](#configuration-and-placement-planner) · [Disposable demo](#disposable-demo) · [Web operations console](#web-operations-console) · [Larger cluster benchmark](#larger-cluster-benchmark)
+
 The clips use the Kagi 0.39.0 source at commit
 `d20e11a3f1fb11194982f077bc0b39cbe9a0752f`.
 Use only newly created disposable lab state for reproduction. Do not record

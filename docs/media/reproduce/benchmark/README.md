@@ -2,6 +2,8 @@
 
 # Larger native benchmark lab
 
+[Project home](../../../../README.md) · [Documentation map](../../../../docs/README.md) · [Reproduction (isolated local machine only)](#reproduction-isolated-local-machine-only) · [Observed boundary](#observed-boundary)
+
 The topology models 12 voting storage hosts in four sites and twelve racks,
 with six directory-backed disks per host and 256 MiB advertised capacity per
 directory (18 GiB logical raw capacity, not preallocated). The planner

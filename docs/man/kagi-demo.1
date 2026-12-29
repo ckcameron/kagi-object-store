@@ -1,0 +1,110 @@
+.\" SPDX-License-Identifier: CC-BY-NC-SA-4.0
+.TH KAGI-DEMO 1 "December 2026" "Kagi 0.39.0" "User Commands"
+.SH NAME
+kagi-demo \- build, exercise, and remove a disposable container cluster
+.SH SYNOPSIS
+.B python3 scripts/kagi-demo
+.RI [ options ]
+.RB [ run | up | smoke | status | down ]
+.SH DESCRIPTION
+Build a Kagi image from the checkout and launch an isolated local
+cluster using Docker Compose or native Podman.
+The default topology contains seven voters and 42 directory-backed disks
+with a validated Reed-Solomon 2+4 policy.
+A Raft majority is four voters. A modeled site or disk does not constitute
+an independent physical failure domain on one workstation.
+Each advertised 4 MiB disk is a directory, not a preallocated disk image
+or an enforced filesystem quota.
+.PP
+Use Python 3.9 or later, a local container engine and curl with AWS SigV4
+support. The first build requires Internet access.
+The default optimized full image builds all features, but the demo uses CPU
+execution and exposes no hardware acceleration devices.
+.SH ACTIONS
+.TP
+.B run
+Default action. Build, plan, start, verify authentic object and metadata
+operations, and remove demo-owned resources, including after ordinary
+failures and interrupt signals.
+.TP
+.B up
+Build and verify a cluster but leave it running for interactive use.
+The output identifies loopback HTTPS endpoints, the current leader's console,
+the private CA and the generated credentials' file locations.
+.TP
+.B smoke
+Exercise an existing demo.
+The normal smoke check performs authenticated writes, reads and deletes;
+the degraded mode verifies a surviving quorum and reads retained bytes.
+.TP
+.B status
+Report the existing cluster's observed Raft agreement and endpoints.
+.TP
+.B down
+Remove only the recorded demo project, network, image tag and private state.
+Idempotent when the state directory is absent.
+.SH OPTIONS
+.TP
+.BI \-\-state-dir " PATH"
+Private state and ownership-marker directory.
+Defaults to $XDG_STATE_HOME/kagi-demo or ~/.local/state/kagi-demo.
+Choose a fresh path when running a second demo. Use the same path for
+subsequent smoke, status and down commands.
+.TP
+.BI \-\-plan " FILE"
+Use a policy from a generated kagi-config YAML deployment plan.
+Valid for run and up; mutually exclusive with --topology and --unplanned.
+.TP
+.BI \-\-policy " NAME"
+Select a generated policy, defaulting to default.
+.TP
+.BI \-\-topology " FILE"
+Run the planner on the supplied topology and instantiate the selected layout.
+Valid for run and up.
+Defaults to deploy/demo/topology.json when no placement option is given.
+.TP
+.B \-\-unplanned
+Use legacy placement without the planner. Valid for run and up.
+.TP
+.BI \-\-engine " auto|docker|podman"
+Select the local engine; auto detects Docker or native Podman.
+The recorded engine must be used for subsequent commands.
+.TP
+.BI \-\-build-profile " full|portable"
+Build the full optimized image (default) or the smaller CPU-only portable image.
+.TP
+.B \-\-allow-degraded
+Valid only for smoke. Verify retained data with a surviving metadata quorum
+and commit a delete marker for a fresh key to demonstrate metadata progress.
+Does not issue a new object PUT requiring unavailable planned destinations.
+.TP
+.BI \-\-timeout " SECONDS"
+Positive Raft readiness timeout; default 240.
+.TP
+.B \-h, \-\-help
+Print command help.
+.SH EXAMPLES
+.nf
+python3 scripts/kagi-demo --build-profile portable
+python3 scripts/kagi-demo --engine podman up
+python3 scripts/kagi-demo status
+python3 scripts/kagi-demo smoke
+python3 scripts/kagi-demo down
+.fi
+.SH SECURITY AND CLEANUP
+The new console administrator is
+.BR admin ;
+the randomly generated password is stored in the private state directory.
+Do not publish key files, passwords or request authorization headers.
+Use the printed CA path to verify local TLS; the demo does not modify the system
+trust store. Consult deploy/demo/README.md for exact authenticated CLI examples.
+A timed-out mutation may already have committed.
+.PP
+The script checks its ownership marker and serializes operations against the
+same demo path. It deliberately does not prune shared engine build caches.
+After power loss or SIGKILL, rerun down for the affected state directory.
+Do not point demo state or storage paths at production data.
+.SH SEE ALSO
+.BR kagi-config (1),
+.BR kagi-cluster-host (1),
+.BR kagi-build (1)
