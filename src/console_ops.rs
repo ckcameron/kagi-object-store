@@ -617,6 +617,8 @@ async fn object_task(st: V6State, headers: HeaderMap, key: String, kind: &'stati
         Ok(v) => v,
         Err(e) => return error(StatusCode::CONFLICT, e),
     };
+    // Admission only means the task was recorded. Leadership, object identity
+    // and policy can change while it waits; recheck state at execution time.
     tokio::spawn(async move {
         let _foreground = st.maintenance.foreground();
         task.start();
@@ -639,6 +641,8 @@ async fn object_task(st: V6State, headers: HeaderMap, key: String, kind: &'stati
         data.manifests.write().await.insert(key.clone(), m);
         if kind == "repair" {
             match repair_object_with_health(&data, &key, &st.health).await {
+                // A locally repaired fragment is not a completed cluster task
+                // until its placement update crosses the Raft commit barrier.
                 Ok(m) => match committed(
                     &st,
                     MetadataCommand::UpdateManifestPlacement { manifest: m },

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC-BY-NC-SA-4.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="475" viewBox="0 0 1040 475" role="img" aria-labelledby="title desc">
+  <title id="title">Object writes and reads: the commit boundary</title>
+  <desc id="desc">A conceptual write path routes a client request to the metadata leader, stores checksummed replicas or coded fragments on selected disks, proposes the manifest through Raft, and acknowledges only after commit and apply. A read routes to the leader, establishes its read barrier, obtains the manifest, reads and verifies or reconstructs fragments, and returns verified bytes. Data storage and metadata commit may fail independently. Local manifest persistence is not Raft commit.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M1 1L7 4L1 7" fill="none" stroke="#89afc5" stroke-width="1.5"/></marker>
+  </defs>
+  <rect width="1040" height="475" rx="20" fill="#0c192d"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="35" y="44" fill="#e6f4ff" font-size="25" font-weight="700">Object writes and reads</text>
+    <text x="35" y="71" fill="#afc6d8" font-size="15">Fragment persistence and authoritative metadata are separate boundaries.</text>
+    <text x="35" y="111" fill="#6ee7c9" font-size="14" font-weight="700" letter-spacing="1.3">01 / WRITE</text>
+    <g fill="#142b3c" stroke="#2d766d" stroke-width="1.5">
+      <rect x="35" y="125" width="171" height="107" rx="10"/>
+      <rect x="233" y="125" width="171" height="107" rx="10"/>
+      <rect x="431" y="125" width="171" height="107" rx="10"/>
+    </g>
+    <rect x="629" y="125" width="171" height="107" rx="10" fill="#292744" stroke="#a28ae0" stroke-width="1.6"/>
+    <rect x="827" y="125" width="178" height="107" rx="10" fill="#142f35" stroke="#6ee7c9" stroke-width="1.6"/>
+    <g font-size="15" font-weight="700" fill="#e6f4ff">
+      <text x="49" y="153">Client PUT</text><text x="247" y="153">Select placement</text><text x="445" y="153">Store fragments</text><text x="643" y="153">Raft manifest</text><text x="841" y="153">Acknowledge</text>
+    </g>
+    <g fill="#c4d7e4" font-size="13">
+      <text x="49" y="177">Authenticate; route</text><text x="49" y="194">to current leader.</text>
+      <text x="247" y="177">Replicate or encode;</text><text x="247" y="194">check planned targets.</text>
+      <text x="445" y="177">Record checksums</text><text x="445" y="194">and stored locations.</text>
+      <text x="643" y="177">Propose authoritative</text><text x="643" y="194">version metadata.</text>
+      <text x="841" y="177">After commit/apply</text><text x="841" y="194">barrier succeeds.</text>
+    </g>
+    <g stroke="#89afc5" stroke-width="1.6" marker-end="url(#arrow)"><path d="M208 179h21"/><path d="M406 179h21"/><path d="M604 179h21"/><path d="M802 179h21"/></g>
+    <text x="35" y="267" fill="#bfa4ff" font-size="14" font-weight="700" letter-spacing="1.3">02 / READ</text>
+    <g fill="#1b2942" stroke="#656caa" stroke-width="1.5">
+      <rect x="35" y="281" width="171" height="107" rx="10"/>
+      <rect x="233" y="281" width="171" height="107" rx="10"/>
+      <rect x="431" y="281" width="171" height="107" rx="10"/>
+      <rect x="629" y="281" width="171" height="107" rx="10"/>
+    </g>
+    <rect x="827" y="281" width="178" height="107" rx="10" fill="#142f35" stroke="#6ee7c9" stroke-width="1.6"/>
+    <g font-size="15" font-weight="700" fill="#e6f4ff">
+      <text x="49" y="309">Client GET</text><text x="247" y="309">Read barrier</text><text x="445" y="309">Find version</text><text x="643" y="309">Verify / decode</text><text x="841" y="309">Return bytes</text>
+    </g>
+    <g fill="#c4d7e4" font-size="13">
+      <text x="49" y="333">Authenticate; route</text><text x="49" y="350">to current leader.</text>
+      <text x="247" y="333">Establish current</text><text x="247" y="350">term and quorum.</text>
+      <text x="445" y="333">Use the committed</text><text x="445" y="350">manifest's locations.</text>
+      <text x="643" y="333">Validate fragment</text><text x="643" y="350">and object integrity.</text>
+      <text x="841" y="333">Or report an error;</text><text x="841" y="350">not invented success.</text>
+    </g>
+    <g stroke="#89afc5" stroke-width="1.6" marker-end="url(#arrow)"><path d="M208 335h21"/><path d="M406 335h21"/><path d="M604 335h21"/><path d="M802 335h21"/></g>
+    <rect x="35" y="411" width="970" height="39" rx="8" fill="#352d23" stroke="#a97d39"/>
+    <text x="51" y="435" fill="#ffd596" font-size="14">Important: a locally persisted manifest or stored fragment does not establish a Raft commit.</text>
+  </g>
+</svg>

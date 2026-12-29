@@ -2,6 +2,8 @@
 
 # Kagi target-kernel bindings
 
+[Project home](../../../README.md) · [Documentation map](../../../docs/README.md)
+
 `vmlinux.rs` is intentionally not bundled: generate Aya field bindings from the
 BTF of the deployment kernel. From the Kagi repository root:
 

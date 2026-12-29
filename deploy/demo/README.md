@@ -2,6 +2,8 @@
 
 # Disposable Kagi demo
 
+[Project home](../../README.md) · [Documentation map](../../docs/README.md) · [Manual page](../../docs/man/kagi-demo.1) · [Prerequisites](#prerequisites) · [Quorum and interactive CLI](#quorum-and-interactive-cli) · [Deploy the planner's actual layout](#deploy-the-planners-actual-layout) · [Safety and validation](#safety-and-validation)
+
 ![The default one-command demo builds, plans, starts, verifies and removes isolated demo resources](../../docs/visual/demo-lifecycle.svg)
 
 [Actual CI replay GIF](../../docs/media/demo.gif) · [Motion-free capture](../../docs/media/stills/demo-still.png) · [Capture provenance](../../docs/media/reproduce/demo/README.md)

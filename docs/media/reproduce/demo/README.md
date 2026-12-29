@@ -1,5 +1,7 @@
 # Kagi real CI demo replay
 
+[Project home](../../../../README.md) · [Documentation map](../../../../docs/README.md) · [Reproduce](#reproduce)
+
 This is an **actual CI run, condensed replay**, not a video recording of a local
 terminal. All displayed output text (apart from the editorial shell prompt,
 phase labels and provenance) is drawn from exact selected lines of a verified,

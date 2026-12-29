@@ -226,6 +226,8 @@ fn hosts(disks: &[DomainDisk]) -> Vec<&str> {
         .collect()
 }
 
+/// Split a contiguous range without gaps or overlaps; the first remainder
+/// partitions receive one extra key. The caller supplies a nonzero count.
 fn split_range(width: u64, count: usize, index: usize) -> (u64, u64) {
     let (count, index) = (count as u64, index as u64);
     let (base, remainder) = (width / count, width % count);
@@ -233,6 +235,8 @@ fn split_range(width: u64, count: usize, index: usize) -> (u64, u64) {
     (start, base + u64::from(index < remainder))
 }
 
+/// Inverse of split_range: locate an offset in the larger partitions first,
+/// then in the remaining equal-sized partitions. Reject empty partitions.
 fn range_index(width: u64, count: usize, offset: u64) -> Option<usize> {
     if count == 0 || count as u64 > width || offset >= width {
         return None;
@@ -324,22 +328,28 @@ fn locations_for_host(
     let mut result: Vec<Vec<usize>> = (0..fragments).map(|_| Vec::with_capacity(copies)).collect();
     let mut stripe = Occupancy::default();
     let mut by_fragment: Vec<_> = (0..fragments).map(|_| Occupancy::default()).collect();
+    // Place each fragment once before placing its extra copies. This spreads
+    // the initial stripe rather than filling a single fragment's replicas first.
     for copy in 0..copies {
         for (shard, targets) in result.iter_mut().enumerate() {
             let per_shard = &mut by_fragment[shard];
             let selected = disks.iter().enumerate()
                 .filter_map(|(index, disk)| {
-                    let global = stripe.counts(index, disk);
-                    let local = per_shard.counts(index, disk);
-                    if global[2] >= host_limit || global[3] >= disk_limit || local[3] != 0 {
+                    let stripe_counts = stripe.counts(index, disk);
+                    let fragment_counts = per_shard.counts(index, disk);
+                    if stripe_counts[2] >= host_limit || stripe_counts[3] >= disk_limit || fragment_counts[3] != 0 {
                         return None;
                     }
-                    let anchor = shard == 0 && copy == 0 && disk.host != owner;
-                    let score = hash(&[
+                    // Prefer the owner for the first fragment; then compare
+                    // occupancy lexicographically (site, rack, host, disk),
+                    // per fragment before across the stripe. Stable hash and
+                    // disk ID break ties reproducibly across planner runs.
+                    let owner_penalty = shard == 0 && copy == 0 && disk.host != owner;
+                    let tie_hash = hash(&[
                         owner.as_bytes(), &placement_seed.to_le_bytes(), &(shard as u64).to_le_bytes(),
                         &(copy as u64).to_le_bytes(), disk.id.as_bytes(),
                     ]);
-                    Some(((anchor, local, global, std::cmp::Reverse(score), &disk.id), index))
+                    Some(((owner_penalty, fragment_counts, stripe_counts, std::cmp::Reverse(tie_hash), &disk.id), index))
                 })
                 .min_by(|(a, _), (b, _)| a.cmp(b))
                 .map(|(_, index)| index)
@@ -435,6 +445,8 @@ impl PlacementPlan {
         disks
     }
 
+    /// Derive the chunk key within its selected disk's share of the host range.
+    /// This is a logical address, not an offset into a physical disk.
     pub fn chunk_position(
         &self,
         object_position: u64,

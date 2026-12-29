@@ -1138,8 +1138,9 @@ pub fn unprotect_metadata(
             &material,
         );
         let cipher = XChaCha20Poly1305::new((&key).into());
-        // object id/version are authenticated inside the ciphertext; decrypt once without external identity context using suite+salt AAD would not bind manifest identity.
-        // Bind the immutable envelope salt/suite; the decoded object_id/version are subsequently cross-checked by callers against the manifest.
+        // The suite and salt are bound as associated data. Object identity is
+        // authenticated inside the ciphertext, not supplied in the AAD; callers
+        // reading an object must compare the decoded identity with its manifest.
         let aad = format!("{}:{}", PQ_METADATA_SUITE, e.kdf_salt_b64.as_ref().unwrap());
         // Compatibility with v15 writer AAD is handled below by using envelope AAD for new writes.
         let pt = cipher
@@ -1554,14 +1555,18 @@ async fn put_object_inner(
     worm: WormPolicy,
     fs: Option<FsMetadata>,
 ) -> Result<ObjectManifest> {
-    let pos = hash64(&[st.cfg.id.as_bytes(), b"\0", key.as_bytes()]);
+    // Hash the namespace key independently of its version. Overwrites keep the
+    // same placement origin while allocating a distinct immutable object ID.
+    let key_position = hash64(&[st.cfg.id.as_bytes(), b"\0", key.as_bytes()]);
     let version = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64;
-    let oid = object_id(&st.cfg.id, key, version);
+    let object_version_id = object_id(&st.cfg.id, key, version);
     let checksum = blake3::hash(data).to_hex().to_string();
     let plan = st.cfg.placement_plan.as_ref();
     let planned = plan
-        .map(|plan| planned_object_placement(plan, pos))
+        .map(|plan| planned_object_placement(plan, key_position))
         .transpose()?;
+    // A validated plan is a protection contract, not a placement hint. Do not
+    // silently substitute a different failure-domain geometry on a degraded write.
     if let Some(planned) = &planned {
         for target in planned.locations.iter().flatten() {
             if !planned_target_usable(st, target, health).await {
@@ -1594,25 +1599,26 @@ async fn put_object_inner(
         }
     };
     let erasure_coded = encoded.is_some();
-    let (payloads, k, p, scheme, repair_helpers, sub_chunk_no) = if let Some(e) = encoded {
-        (
-            e.shards,
-            e.data_shards as usize,
-            e.parity_shards as usize,
-            e.scheme,
-            e.repair_helpers,
-            e.sub_chunk_no,
-        )
-    } else {
-        (
-            (0..replication).map(|_| data.to_vec()).collect(),
-            1,
-            0,
-            ErasureScheme::ReedSolomon,
-            None,
-            0,
-        )
-    };
+    let (payloads, data_shards, parity_shards, scheme, repair_helpers, sub_chunk_no) =
+        if let Some(e) = encoded {
+            (
+                e.shards,
+                e.data_shards as usize,
+                e.parity_shards as usize,
+                e.scheme,
+                e.repair_helpers,
+                e.sub_chunk_no,
+            )
+        } else {
+            (
+                (0..replication).map(|_| data.to_vec()).collect(),
+                1,
+                0,
+                ErasureScheme::ReedSolomon,
+                None,
+                0,
+            )
+        };
     let desired = if let Some(planned) = &planned {
         anyhow::ensure!(
             planned.locations.len() == payloads.len(),
@@ -1622,35 +1628,38 @@ async fn put_object_inner(
     } else {
         placement_health(
             &st.cfg,
-            pos,
+            key_position,
             payloads.len(),
             st.cfg.chunk_replicas.max(1),
             health,
         )
         .await?
     };
+    // Count logical chunks, not physical replica acknowledgments. A planned
+    // write must record every target; legacy LRC also requires its whole stripe
+    // because an arbitrary subset of k LRC fragments need not be full rank.
     let required = if planned.is_some() || scheme == ErasureScheme::Lrc {
         payloads.len()
     } else if erasure_coded {
-        k
+        data_shards
     } else {
         st.cfg.write_quorum
     };
     let mut chunks = Vec::new();
-    let mut flat = Vec::new();
+    let mut stored_locations = Vec::new();
     let mut successful_chunks = 0;
     for (i, payload) in payloads.iter().enumerate() {
-        let sum = blake3::hash(payload).to_hex().to_string();
+        let fragment_checksum = blake3::hash(payload).to_hex().to_string();
         let mut replicas = Vec::new();
         for loc in &desired[i] {
             let hdr = FragmentHeader {
                 cluster: st.cfg.id.clone(),
-                object_id: oid.clone(),
+                object_id: object_version_id.clone(),
                 version,
                 fragment: i as u32,
                 total_fragments: payloads.len() as u32,
-                key_position: loc.position.unwrap_or(pos),
-                checksum: sum.clone(),
+                key_position: loc.position.unwrap_or(key_position),
+                checksum: fragment_checksum.clone(),
                 bytes: payload.len() as u64,
             };
             match rpc_store(st, loc, &hdr, payload).await {
@@ -1658,15 +1667,23 @@ async fn put_object_inner(
                     replicas.push(FragmentReplica {
                         host: loc.host.clone(),
                         disk: loc.disk.clone(),
-                        checksum: Some(sum.clone()),
+                        checksum: Some(fragment_checksum.clone()),
                     });
                     let mut stored = loc.clone();
-                    stored.checksum = Some(sum.clone());
-                    flat.push(stored);
+                    stored.checksum = Some(fragment_checksum.clone());
+                    stored_locations.push(stored);
                 }
                 Err(error) if planned.is_some() => {
-                    discard_uncommitted_fragments(st, &flat, &oid, version).await;
-                    let _ = rpc_delete_replica(st, loc, &oid, version).await;
+                    // The failed RPC may have stored bytes before losing its reply.
+                    // Include its destination in the best-effort cleanup.
+                    discard_uncommitted_fragments(
+                        st,
+                        &stored_locations,
+                        &object_version_id,
+                        version,
+                    )
+                    .await;
+                    let _ = rpc_delete_replica(st, loc, &object_version_id, version).await;
                     return Err(error).with_context(|| {
                         format!("store planned fragment {i} at {}/{}", loc.host, loc.disk)
                     });
@@ -1680,22 +1697,24 @@ async fn put_object_inner(
         chunks.push(ChunkMetadata {
             chunk: i as u32,
             bytes: payload.len() as u64,
-            checksum: sum,
+            checksum: fragment_checksum,
             replicas,
         });
     }
     if successful_chunks < required {
         bail!("write quorum not reached: {successful_chunks}/{required}")
     }
+    // Protect the exact geometry that was stored, including fragment checksums,
+    // locations and retention metadata, before publishing a manifest.
     let protected = protect_metadata(
         &st.cfg,
         &ProtectedObjectMetadata {
-            object_id: oid.clone(),
+            object_id: object_version_id.clone(),
             version,
             bytes: data.len() as u64,
             checksum: checksum.clone(),
-            data_shards: if erasure_coded { k as u16 } else { 0 },
-            parity_shards: p as u16,
+            data_shards: if erasure_coded { data_shards as u16 } else { 0 },
+            parity_shards: parity_shards as u16,
             erasure_scheme: scheme,
             repair_helpers,
             sub_chunk_no,
@@ -1709,44 +1728,54 @@ async fn put_object_inner(
         Ok(protected) => protected,
         Err(error) => {
             if planned.is_some() {
-                discard_uncommitted_fragments(st, &flat, &oid, version).await;
+                discard_uncommitted_fragments(st, &stored_locations, &object_version_id, version)
+                    .await;
             }
             return Err(error);
         }
     };
-    let m = ObjectManifest {
+    let manifest = ObjectManifest {
         key: key.into(),
-        object_id: oid,
+        object_id: object_version_id,
         version,
         bytes: data.len() as u64,
         checksum,
         worm,
         fs,
-        data_shards: if erasure_coded { k as u16 } else { 0 },
-        parity_shards: p as u16,
+        data_shards: if erasure_coded { data_shards as u16 } else { 0 },
+        parity_shards: parity_shards as u16,
         erasure_scheme: scheme,
         repair_helpers,
         sub_chunk_no,
-        fragments: flat,
+        fragments: stored_locations,
         chunks,
         planned_placement: planned,
         protected_metadata: Some(protected),
         committed_at_unix_ms: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
     };
-    if let Err(error) = persist_manifest(&st.root, key, &m).await {
-        if m.planned_placement.is_some() {
-            discard_uncommitted_fragments(st, &m.fragments, &m.object_id, version).await;
+    if let Err(error) = persist_manifest(&st.root, key, &manifest).await {
+        if manifest.planned_placement.is_some() {
+            discard_uncommitted_fragments(st, &manifest.fragments, &manifest.object_id, version)
+                .await;
         }
         return Err(error);
     }
-    st.manifests.write().await.insert(key.into(), m.clone());
-    Ok(m)
+    // This is a local manifest/cache update. Cluster-facing callers still have
+    // to commit the authoritative metadata through Raft before acknowledging
+    // the object mutation to the client.
+    st.manifests
+        .write()
+        .await
+        .insert(key.into(), manifest.clone());
+    Ok(manifest)
 }
 
 async fn persist_manifest(root: &FsPath, key: &str, manifest: &ObjectManifest) -> Result<()> {
     let path = manifest_path(root, key);
     tokio::fs::create_dir_all(path.parent().unwrap()).await?;
     let contents = serde_json::to_vec_pretty(manifest)?;
+    // Publish only a complete serialization via rename. This protects readers
+    // against partial JSON, not against loss of unflushed data after power loss.
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = async {
         tokio::fs::write(&temp, contents).await?;
@@ -1792,6 +1821,8 @@ pub async fn get_object(st: &ClusterState, key: &str) -> Result<Vec<u8>> {
 }
 
 async fn read_manifest_object(st: &ClusterState, m: &ObjectManifest) -> Result<Vec<u8>> {
+    // Validate the protected version identity before trusting the manifest.
+    // Envelope authentication alone does not prove it belongs to this version.
     if let Some(env) = &m.protected_metadata {
         let protected = unprotect_metadata(&st.cfg, env)?;
         if protected.object_id != m.object_id
@@ -1805,6 +1836,8 @@ async fn read_manifest_object(st: &ClusterState, m: &ObjectManifest) -> Result<V
     }
     let chunks = normalize_chunks(m);
     if m.data_shards == 0 {
+        // Replication stores complete objects; a single copy is usable only
+        // when its plaintext matches the original object checksum.
         for c in &chunks {
             for r in &c.replicas {
                 let loc = FragmentLocation {
@@ -1825,6 +1858,8 @@ async fn read_manifest_object(st: &ClusterState, m: &ObjectManifest) -> Result<V
     }
     let k = m.data_shards as usize;
     let p = m.parity_shards as usize;
+    // A missing or corrupt replica remains an erasure, never a zero-filled
+    // shard. Multiple replicas of one chunk contribute a single codec input.
     let mut shards = vec![None; k + p];
     for c in &chunks {
         for r in &c.replicas {

@@ -339,6 +339,9 @@ pub async fn verify_request(
     let nonce = get("x-kagi-pq-nonce")?;
     let claimed = get("x-kagi-pq-body")?;
     let sigraw = B64.decode(get("x-kagi-pq-signature")?)?;
+    // Timestamp skew bounds stale traffic but does not prevent replays within
+    // the window. The authenticated session/sequence and nonce checks below
+    // enforce replay protection after signature verification.
     let now = now_ms()?;
     if now.abs_diff(ts) > MAX_SKEW_MS {
         bail!("stale ML-DSA request")

@@ -6,7 +6,10 @@
 
 **Latest published release: [v0.0.1](https://github.com/ckcameron/kagi-object-store/releases/tag/v0.0.1).**
 
-The source on `main` identifies itself as version `0.39.0`.
+The source on `main` identifies itself as version `0.39.0`. The public release
+tag and source development version are separate historical version tracks;
+use the [Releases page](https://github.com/ckcameron/kagi-object-store/releases)
+for published artifacts, or pin an exact source revision.
 
 > [!WARNING]
 > Kagi is experimental and not production-ready. See the [implementation status](#implementation-status), [design boundaries](#design-boundaries) and [warranty disclaimer](#warranty-disclaimer) before deploying.
@@ -33,6 +36,33 @@ Kagi divides planned keyspace ranges evenly among storage hosts. The project als
 
 [Architecture](docs/ARCHITECTURE.md) · [Try the demo](#one-command-container-demo) · [Planner](docs/MONTECARLO.md) · [Web console](docs/WEB-CONSOLE.md)
 
+### On this page
+
+| | Sections |
+|---|---|
+| 🟦 Explore | [Live captures](#see-kagi-in-action) · [Acknowledgements](#acknowledgements-and-upstream-projects) · [Current edition](#what-is-in-this-edition) · [Implementation status](#implementation-status) · [Feature inventory](#feature-inventory) |
+| 🟩 Design | [SysML and planning](#sysml-architecture-and-planning) · [Configuration and plans](#configuration-and-generated-plans) · [Source layout](#source-layout) · [Design boundaries](#design-boundaries) |
+| 🟪 Run | [Binaries](#binaries) · [Helper scripts](#helper-scripts) · [Configuration and commands](#configuration-and-command-documentation) · [Build](#build) · [Container demo](#one-command-container-demo) · [VM lab and Kubernetes](#vm-lab-and-kubernetes-storage) |
+| 🟨 Verify | [Validation](#validation) · [Security and performance](#security-validation-and-performance-analysis) · [Documentation index](#documentation-index) · [Warranty](#warranty-disclaimer) · [License](#license) |
+
+### Documentation and wiki map
+
+Use the [source-controlled documentation map](docs/README.md) for all manuals,
+API references, security boundaries, test methodology and deployment guides.
+The [wiki](https://github.com/ckcameron/kagi-object-store/wiki) covers these same
+topics as a guided tour; the reference in the exact checkout is authoritative
+for flags, configuration defaults and supported features.
+
+| Topic | Repository reference | Wiki guide |
+|---|---|---|
+| Get started | [Demo](deploy/demo/README.md) · [Manual pages](docs/man/README.md) | [Getting started](https://github.com/ckcameron/kagi-object-store/wiki/Getting-started) |
+| Understand the system | [Architecture](docs/ARCHITECTURE.md) · [Code map](docs/CODEMAP.md) | [Architecture and data protection](https://github.com/ckcameron/kagi-object-store/wiki/Architecture-and-data-protection) |
+| Operate the cluster | [Operations](docs/OPERATIONS.md) · [Console](docs/WEB-CONSOLE.md) · [Configuration](docs/CONFIGURATION.md) | [Configuration and operations](https://github.com/ckcameron/kagi-object-store/wiki/Configuration-and-operations) |
+| Storage interfaces | [S3 API](docs/S3.md) · [CSI and VM lab](deploy/kubernetes/csi/README.md) | [Storage interfaces and deployment](https://github.com/ckcameron/kagi-object-store/wiki/Storage-interfaces-and-deployment) |
+| Plan capacity and resilience | [Monte Carlo](docs/MONTECARLO.md) · [SysML](docs/SYSML.md) | [Planning and SysML](https://github.com/ckcameron/kagi-object-store/wiki/Planning-and-SysML) |
+| Security and identity | [Security](docs/SECURITY.md) · [Directory identity](docs/DIRECTORY-IDENTITY.md) | [Security and identity](https://github.com/ckcameron/kagi-object-store/wiki/Security-and-identity) |
+| Build, test and contribute | [Testing](docs/TESTING.md) · [Hardware validation](docs/HARDWARE-VALIDATION.md) | [Development and validation](https://github.com/ckcameron/kagi-object-store/wiki/Development-and-validation) |
+
 ## See Kagi in action
 
 These short GIFs are captured from actual runs of Kagi 0.39.0 at
@@ -55,6 +85,8 @@ preset; `inspect-plan` then validates the resulting deployment.
 [Planner documentation](docs/MONTECARLO.md) · [capture instructions](docs/media/README.md#configuration-and-placement-planner)
 
 ### One-command container demo
+
+[Demo command manual](docs/man/kagi-demo.1) · [Detailed lab guide](deploy/demo/README.md)
 
 ![Actual CI replay of planning, seven-node quorum, I/O, recovery and cleanup](docs/media/demo.gif)
 

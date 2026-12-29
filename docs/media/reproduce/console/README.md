@@ -1,5 +1,7 @@
 # Reproduce the live Kagi web-console tour
 
+[Project home](../../../../README.md) · [Documentation map](../../../../docs/README.md)
+
 Capture provenance: ckcameron/kagi-object-store commit
 `d20e11a3f1fb11194982f077bc0b39cbe9a0752f`, real compiled portable
 Rust daemon (portable debug build), bundled seven-voter, 42-directory-disk planner output with

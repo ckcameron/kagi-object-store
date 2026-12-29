@@ -59,6 +59,15 @@ site, and network domains.
 
 ## Metadata consistency
 
+![Conceptual writes and reads showing the separate fragment-storage and Raft-commit boundaries](visual/object-flow.svg)
+
+The native object REST path stores the new version's fragments before proposing
+its manifest to Raft. A successful local manifest write is not the cluster-wide
+commit point. Reads use the authoritative committed manifest after the leader
+read barrier and verify integrity while obtaining or reconstructing bytes. A
+mutation timeout is not proof that no mutation committed; check the resulting
+state before repeating it.
+
 ![Seven-voter example illustrating four available voters and the separate requirements for data reconstructability and metadata quorum](visual/quorum.svg)
 
 Externally visible metadata is committed through Raft. Membership changes use
