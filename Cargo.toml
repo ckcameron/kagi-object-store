@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: CC-BY-NC-SA-4.0
 [package]
 name = "kagi-object-store"
-version = "0.39.0"
+version = "0.0.2"
 edition = "2021"
 publish = false
 license = "CC-BY-NC-SA-4.0"

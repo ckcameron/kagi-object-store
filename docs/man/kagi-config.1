@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: CC-BY-NC-SA-4.0
-.TH KAGI-CONFIG 1 "November 2026" "Kagi 0.39.0" "User Commands"
+.TH KAGI-CONFIG 1 "November 2026" "Kagi 0.0.2" "User Commands"
 .SH NAME
 kagi-config \- model Kagi failure domains, optimize chunk geometry, and emit a 60-bit placement plan
 .SH SYNOPSIS
@@ -130,6 +130,8 @@ Batch size controls the reduction order and the granularity of unsaved work.
 .BI \-\-resume " DIR"
 Resume using the saved inputs and options.
 The checkpoint records the Kagi version and absolute output paths.
+Resume a 0.39.0 checkpoint using the original 0.39.0 binary; for 0.0.2 start a
+fresh run using the original topology and options. Do not edit the stored version.
 Use the same Kagi version when resuming.
 The resume form rejects conflicting simulation, input, and output options.
 .SH PROGRESS

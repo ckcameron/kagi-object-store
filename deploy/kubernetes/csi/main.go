@@ -33,6 +33,10 @@ import (
 
 const driverName = "csi.kagi.io"
 
+// The bundled driver reports the Kagi product release, not the CSI protocol
+// version. scripts/check-release-version.py checks it against Cargo.toml.
+const driverVersion = "0.0.2"
+
 type driver struct {
 	csi.UnimplementedIdentityServer
 	csi.UnimplementedControllerServer
@@ -81,7 +85,7 @@ func readJSON(resp *http.Response, out any) error {
 }
 
 func (d *driver) GetPluginInfo(context.Context, *csi.GetPluginInfoRequest) (*csi.GetPluginInfoResponse, error) {
-	return &csi.GetPluginInfoResponse{Name: driverName, VendorVersion: "0.1.0"}, nil
+	return &csi.GetPluginInfoResponse{Name: driverName, VendorVersion: driverVersion}, nil
 }
 
 func (d *driver) GetPluginCapabilities(context.Context, *csi.GetPluginCapabilitiesRequest) (*csi.GetPluginCapabilitiesResponse, error) {
@@ -917,6 +921,10 @@ func (d *driver) serve() error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Printf("kagi-csi %s\n", driverVersion)
+		return
+	}
 	mode := os.Getenv("KAGI_CSI_MODE")
 	endpoint := os.Getenv("KAGI_API_ENDPOINT")
 	d := &driver{mode: mode, endpoint: endpoint, nodeID: os.Getenv("KAGI_NODE_ID"), stateDir: os.Getenv("KAGI_CSI_STATE_DIR"), http: &http.Client{Timeout: 30 * time.Second}}

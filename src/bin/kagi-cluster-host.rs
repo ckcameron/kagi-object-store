@@ -106,6 +106,7 @@ use webui::{ConsoleRole, WebConsoleConfig};
 
 // CLI, node configuration, and security bootstrap
 #[derive(Parser)]
+#[command(name = "kagi-cluster-host", version)]
 struct Cli {
     /// Node YAML configuration file.
     #[arg(short, long, default_value = "/etc/kagi/node.yaml")]

@@ -226,3 +226,14 @@ func TestNodeCapabilitiesAdvertiseOnlyImplementedStageLifecycle(t *testing.T) {
 		t.Fatalf("raw-block stats are not implemented and must not be advertised: %v", got)
 	}
 }
+
+func TestPluginProductVersion(t *testing.T) {
+	d := &driver{}
+	info, err := d.GetPluginInfo(context.Background(), &csi.GetPluginInfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.GetName() != driverName || info.GetVendorVersion() != driverVersion {
+		t.Fatalf("unexpected plugin identity: %v", info)
+	}
+}

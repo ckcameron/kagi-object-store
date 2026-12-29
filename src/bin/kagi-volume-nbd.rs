@@ -22,6 +22,7 @@ const REQ_MAGIC: u32 = 0x25609513;
 const REP_MAGIC: u32 = 0x67446698;
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Parser, Clone)]
+#[command(name = "kagi-volume-nbd", version)]
 struct Opt {
     #[arg(long, default_value = "127.0.0.1:10809")]
     listen: String,
